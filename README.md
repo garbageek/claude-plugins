@@ -59,9 +59,38 @@ from the checkout/archive before installation.
 Both marketplaces contain **one entry pointing to this repository root**. Claude
 uses `.claude-plugin/plugin.json`. Codex uses `.codex-plugin/plugin.json` to
 select shared skills. Neither host registers an MCP server or lifecycle hooks.
-The native Codex manifest is retained; there is no portable root `plugin.json`.
+The native Codex manifest is retained; there is no committed portable root `plugin.json`.
+The separate ChatGPT release is generated from these same sources.
 The optional MCP implementation remains in `mcp/` for separately authorized
 manual configuration. Normal audit skills use `scripts/audit.py` directly.
+
+### ChatGPT package and updates
+
+Build the hosted artifact from the repository root:
+
+```bash
+python3 -m pip install PyYAML==6.0.3
+python3 scripts/validate_plugins.py
+python3 scripts/build_chatgpt_plugin.py
+```
+
+The builder writes `dist/artur-plugins-chatgpt-<version>.zip`; use `--output`
+for another ZIP path outside the source tree or under `dist/`. Upload this
+artifact, not the unprocessed GitHub source ZIP, to the existing private plugin
+when publication is authorized. The portable root manifest is generated from
+native metadata; the two native manifests and source files remain canonical.
+Shared documents become skill-local resources, and sibling entry points become
+named consultations/handoffs. The archive retains native scripts/roles and
+provides byte-identical audit/scatter helpers in the consuming hosted skills.
+
+Archive presence, installed skill discovery, actual resource reads and actual
+execution are separate checks. A hosted resource reader is not necessarily an
+execution filesystem. Use Python only when the actual helper and selected
+project are available, or an explicitly configured equivalent audit MCP.
+For updates, read the current plugin release and complete inventory, use a
+higher version and guarded update, compare the effective overlay (omitted
+paths are retained), and verify fresh installed skill reads. Do not publish or
+change installations as a side effect of building the package.
 
 ---
 
@@ -897,13 +926,16 @@ plugin metadata/frontmatter, local package links, manifest identity/version
 consistency, OpenAI interface/category consistency, required layout invariants,
 and maintained Python helpers. It also rejects skill directories without an entry
 file and an incomplete create/inspect/update/install plugin workflow set; valid
-remaining files must not hide a missing required skill.
+remaining files must not hide a missing required skill. The same job builds the
+ChatGPT projection, validates its complete skill-local resource graph, checks
+reproducibility, and exposes the versioned ZIP as a workflow artifact.
 
 Local validation from the repository root:
 
 ```bash
 python3 -m pip install PyYAML==6.0.3
 python3 scripts/validate_plugins.py
+python3 scripts/build_chatgpt_plugin.py
 python3 -m compileall -q scripts mcp skills
 # When Claude Code is installed:
 claude plugin validate --strict .

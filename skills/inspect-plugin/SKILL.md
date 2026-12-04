@@ -54,7 +54,10 @@ as proof the plugin does not exist or that edit access was denied.
    output/action boundaries. Two manifests do not prove identical runtime behavior.
 6. Distinguish confirmed source facts, inferred behavior from instructions, actual
    execution evidence, and unavailable checks. Do not invent a defect from a generic
-   pattern or claim live loading from a valid archive.
+   pattern or claim live loading from a valid archive. For hosted skill readers,
+   compare the effective release inventory with exposed skill resources and read
+   the required documents using the actual installed reader. Archive presence is
+   not resource visibility; report execution availability separately.
 
 ## Skill quality assessment
 

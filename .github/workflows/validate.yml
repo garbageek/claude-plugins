@@ -20,6 +20,59 @@ jobs:
         run: python -m pip install PyYAML==6.0.3
       - name: Validate the single Claude and Codex plugin
         run: python scripts/validate_plugins.py
+      - name: Build and validate the ChatGPT projection
+        run: |
+          python scripts/build_chatgpt_plugin.py
+          python scripts/build_chatgpt_plugin.py --output "$RUNNER_TEMP/artur-plugins-chatgpt.zip"
+          cmp dist/artur-plugins-chatgpt-*.zip "$RUNNER_TEMP/artur-plugins-chatgpt.zip"
+      - name: Verify hosted resource validation rejects incomplete staging
+        run: |
+          python - <<'PYCODE'
+          import sys
+          import tempfile
+          import zipfile
+          from pathlib import Path
+
+          sys.path.insert(0, "scripts")
+          from validate_plugins import validate_chatgpt_package
+
+          archive = next(Path("dist").glob("artur-plugins-chatgpt-*.zip"))
+          with tempfile.TemporaryDirectory() as directory:
+              root = Path(directory)
+              with zipfile.ZipFile(archive) as package:
+                  package.extractall(root)
+              resource = root / "skills/architect/references/shared/delivery-contract.md"
+              original = resource.read_bytes()
+              resource.unlink()
+              try:
+                  validate_chatgpt_package(root)
+              except ValueError as exc:
+                  if "delivery-contract.md" not in str(exc):
+                      raise
+                  print(f"Missing resource rejected: {exc}")
+              else:
+                  raise SystemExit("Missing hosted resource was accepted")
+              resource.write_bytes(original)
+              entry = root / "skills/architect/SKILL.md"
+              content = entry.read_text(encoding="utf-8")
+              entry.write_text(content.replace("references/shared/delivery-contract.md",
+                                               "../../references/delivery-contract.md", 1),
+                               encoding="utf-8")
+              try:
+                  validate_chatgpt_package(root)
+              except ValueError as exc:
+                  if "delivery-contract.md" not in str(exc):
+                      raise
+                  print(f"Cross-boundary resource rejected: {exc}")
+              else:
+                  raise SystemExit("Cross-boundary hosted resource was accepted")
+          PYCODE
+      - name: Upload validated ChatGPT package
+        uses: actions/upload-artifact@v4
+        with:
+          name: artur-plugins-chatgpt
+          path: dist/artur-plugins-chatgpt-*.zip
+          if-no-files-found: error
       - name: Check plugin version increment
         if: github.event_name == 'pull_request'
         env:

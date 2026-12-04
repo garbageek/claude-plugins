@@ -40,6 +40,39 @@ same shell invocation when the host does not preserve environment variables
 between calls. This is invocation setup, not a second runtime or an installed
 wrapper.
 
+### Hosted resource-only execution
+
+A hosted skill reader may expose resources without mounting the installed plugin
+on a filesystem. For authorized audit CLI work, read the actual skill-local
+`scripts/audit.py` resource and use it only if the host supports materializing
+its exact bytes and executing Python against the intended project. The audit
+setup below applies only to consumers that actually run the audit CLI; a
+read-only feature-scattering task skips it. Set `AUDIT_CLI` to the observed absolute
+script path, outside the target project, and `AUDIT_PROJECT_DIR` to the observed
+absolute project directory. Do not infer either from the current working
+directory or a resource identifier. The same CLI accepts the same explicit
+`--root` and commands. For example, after resolving the real paths:
+
+```bash
+export AUDIT_CLI="/absolute/materialized/audit.py"
+export AUDIT_PROJECT_DIR="/absolute/target/project"
+python3 "${AUDIT_CLI}" --root "${AUDIT_PROJECT_DIR}" <command>
+```
+
+For feature-scattering, resolve only its own `scripts/scatter_scan.py` resource
+as `SCATTER_CLI` and use its existing read-only CLI. For authorized ticket work,
+load the audit-discovery skill separately. For deep-review, resolve the audit
+runtime only when ticket recording was explicitly requested.
+
+A separately configured and actually available `audit_*` MCP connector is an
+equivalent route with an explicit absolute project `root`. If neither a usable
+CLI/project filesystem nor an equivalent connector is available, state the
+missing prerequisite, do not invent execution or edit ticket Markdown to
+simulate lifecycle transitions, and continue any permitted read-only analysis.
+Never initialize another project or write working state into the plugin/helper
+directory. Independent verification requires a genuinely separate reviewer or
+session, not a role label in the resolver's session.
+
 ### Host integration
 
 - Claude loads the shared `skills/` and `agents/`; no `.mcp.json` or hooks are
@@ -378,4 +411,4 @@ python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" ex
 
 Reports and baselines derive from this model rather than re-parsing different subsets independently. Baseline snapshots and semantic comparisons share the same triage fields, including Impact, Effort, Decision, Phase and Fix Group. Named snapshots are not overwritten; comparison selects the latest stored creation time when no tag is supplied. Comparison never initializes an absent workspace.
 
-`docs/audit/references/runtime-diagnosis-patterns.md` is a maintained operational reference and must be updated when runtime diagnosis behavior changes.
+[Runtime diagnosis patterns](references/runtime-diagnosis-patterns.md) is a maintained operational reference and must be updated when runtime diagnosis behavior changes.

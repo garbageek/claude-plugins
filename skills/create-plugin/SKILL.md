@@ -63,7 +63,9 @@ do not invent an MCP endpoint, app mapping, plugin ID, or successful upload.
    verified skill dependency in `agents/openai.yaml` only when useful. Registered
    app mappings and separately connected host tools remain explicit dependencies.
 6. Validate the effective package and supporting files. Run the existing repository
-   checker when integrating there. Record structural versus actual host results;
+   checker when integrating there. For hosted delivery, build and validate the
+   effective skill-local projection using the repository's builder when provided.
+   Record structural versus actual host results;
    do not require a backend release to call a source/archive deliverable complete.
 7. Deliver to the requested destination. In an existing toolkit, add the requested
    skills to its shared plugin unless a separate installable product is requested
