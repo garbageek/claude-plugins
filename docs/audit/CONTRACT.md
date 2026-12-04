@@ -43,9 +43,11 @@ wrapper.
 ### Hosted resource-only execution
 
 A hosted skill reader may expose resources without mounting the installed plugin
-on a filesystem. Read the actual skill-local `scripts/audit.py` resource and
-use it only if the host supports materializing its exact bytes and executing
-Python against the intended project. Set `AUDIT_CLI` to the observed absolute
+on a filesystem. For authorized audit CLI work, read the actual skill-local
+`scripts/audit.py` resource and use it only if the host supports materializing
+its exact bytes and executing Python against the intended project. The audit
+setup below applies only to consumers that actually run the audit CLI; a
+read-only feature-scattering task skips it. Set `AUDIT_CLI` to the observed absolute
 script path, outside the target project, and `AUDIT_PROJECT_DIR` to the observed
 absolute project directory. Do not infer either from the current working
 directory or a resource identifier. The same CLI accepts the same explicit

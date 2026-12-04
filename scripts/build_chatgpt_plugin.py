@@ -82,6 +82,19 @@ def adapt_hosted_document(text, skill, origin):
         text = text[:start] + text[middle:end] + text[end:]
         text = text.replace(AUDIT_COMMAND, "${AUDIT_CLI}")
         if skill == "feature-scattering":
+            # This consumer has no audit.py. Keep the lifecycle reference, but
+            # make its executable setup exclusively the local scatter helper.
+            start = text.index("A hosted skill reader")
+            end = text.index("A separately configured and actually available", start)
+            text = text[:start] + (
+                "Resolve only the current skill's scripts/scatter_scan.py resource to "
+                "an observed absolute SCATTER_CLI path, outside the selected project, "
+                "using a supported file transfer and Python execution capability. "
+                "Run its existing read-only CLI against the actual project. Do not "
+                "materialize audit.py here. The audit lifecycle examples below are "
+                "contract reference only; load audit-discovery for explicitly authorized "
+                "ticket work and resolve its runtime there.\n\n"
+            ) + text[end:]
             text = replace_required(
                 text, "The canonical implementation is `scripts/audit.py` inside the installed plugin.",
                 "The canonical audit implementation is supplied by the installed `audit-discovery` "
