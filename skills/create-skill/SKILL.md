@@ -89,7 +89,9 @@ cd "$SKILL_DIR" && python -m scripts.package_skill /absolute/path/to/example-ski
 validate portable metadata and create a ZIP-format `.skill` archive. They are
 **structural checks**, not runtime discovery or proof of correct behavior.
 Within an existing plugin, also run its actual packaging validation if available.
-Do not package unrelated plugin files into a standalone `.skill` artifact.
+Do not package unrelated plugin files into a standalone `.skill` artifact. A native
+skill folder with shared plugin-relative resources is not automatically standalone;
+use the selected plugin's hosted projection or explicitly prepare its resource closure.
 
 ## 4. Optional real evaluations and iteration
 
@@ -141,8 +143,8 @@ cd "$SKILL_DIR" && python -m scripts.aggregate_benchmark /absolute/path/to/works
 ```
 
 Only aggregate after `grading.json` exists for runs to be scored. The viewer
-can show ungraded outputs. Grading agents (`agents/grader.md`, `analyzer.md`,
-`comparator.md`) are **instructions** for an available agent, not installed
+can show ungraded outputs. Grading agents ([grader](agents/grader.md), [analyzer](agents/analyzer.md),
+[comparator](agents/comparator.md)) are **instructions** for an available agent, not installed
 subagents or an automatically running workflow.
 
 ## 5. Improve description triggering when justified

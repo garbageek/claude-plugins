@@ -50,6 +50,10 @@ Use the host's supported installer/UI rather than manually editing its cache.
 Read [package contracts](../../references/plugin-authoring.md) when layout,
 manifest precedence, runtime dependencies or component loading affect installation.
 Do not convert a working native package to portable format as an install step.
+A hosted ChatGPT release and an installed native copy are separate surfaces:
+refresh/discover the hosted installed skill using the available host mechanism,
+check actual resource reads, and route source/package publication to update-plugin.
+An installation request alone does not authorize publishing a new release.
 
 ## Core rule
 

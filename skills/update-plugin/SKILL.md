@@ -58,6 +58,9 @@ a service in order to bypass the missing operation or an access denial.
   effective settings, add the missing host manifest, share skills/runtime, and adapt
   incompatible integrations. Do not advertise parity by silently dropping features.
 - Keep skill folder/frontmatter names and all package-relative links consistent.
+  For ChatGPT delivery, build and validate the repository's hosted projection
+  when provided; validate skill-local closure in the effective overlay, not only
+  native source paths. Verify fresh installed resource reads after publication.
   Do not invent schema fields, assets, endpoints, or tool dependencies.
 - Do not remove an existing compatibility file just because it is optional. Remove
   it only when the requested cleanup/conversion covers it and no required setting

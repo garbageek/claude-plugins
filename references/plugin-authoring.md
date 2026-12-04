@@ -141,6 +141,17 @@ spelling, hardcoded tool IDs, or one host's environment variables. Give supporti
 files real relative links. Resolve helpers from the installed skill/plugin and
 consumer inputs from the chosen project; do not write working state in plugin cache.
 
+For a hosted skill reader, distinguish archive paths from readable resources.
+Every instructional dependency must resolve inside its owning skill's exposed
+resource tree. Localize shared documents (including their transitive references)
+during packaging from the canonical sources. Consult sibling entry points by
+their discovered skill names rather than copying or traversing to their SKILL.md.
+Keep interface/role metadata separate from readable instruction documents.
+The Artur Plugins source retains the native layout; its repository builder
+produces the ChatGPT projection and validates the actual staged resource closure.
+Do not upload a raw native source archive as that projection. Resource visibility
+does not establish Python execution, a connected MCP, or registered subagents.
+
 `agents/openai.yaml` is optional skill interface/dependency metadata, not a runnable
 subagent. Add it only for an actual interface/dependency need and check its schema.
 Omit `policy.products` unless product filtering is explicitly needed; do not invent
@@ -205,6 +216,11 @@ These paths are relative to the marketplace root, not to the registry directory.
 Keep the existing marketplace identity and unrelated entries. Update affected
 README usage, without duplicating the catalog or adding verification-date banners.
 Do not silently edit GitHub main, merge a PR, publish, or change account settings.
+
+For ChatGPT delivery, use the repository's hosted builder when provided; validate
+the effective projected package, then verify installed resource inventory and
+actual reads after an authorized publication. Do not infer runtime availability
+from either successful ZIP validation or resource discovery.
 
 A Plugin Creator backend upload contains exactly one plugin, not a collection of
 separately packaged plugins. A repository whose root is itself one plugin can use
