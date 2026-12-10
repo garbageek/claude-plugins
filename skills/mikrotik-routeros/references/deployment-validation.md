@@ -40,13 +40,14 @@ In the 7.25.2 incident that motivated this reference, the old cleanup reached it
 | FastTrack | Compatible primary flows show per-flow FastTrack counters in both directions; backup/non-main traffic is not accidentally accelerated; repeat after failback. Avoid Torch/sniffer on the router while measuring FastTrack. |
 | Health | Independent directed probes cannot use the other WAN; ordinary client traffic to the same public targets is unaffected. Distinguish soft failure behind an alive gateway from hard link loss; verify agreed hysteresis and cold start. |
 | DHCP | Same lease renewal, rebinding, expiry, invalid/overlapping prefix, changed generation (address/prefix/gateway), option 121 with/without default. Read actual native DHCP routes, do not assume the advertised router option determines the effective default. |
-| Controller | Stable mode survives controller stop where promised; interruption during cutover remains recoverable; retry and boot use actual committed state rather than only RAM observation history. |
+| Controller | Actual startup and periodic execution contexts have the required owner and effective permissions. Verify runtime state across several scheduler invocations (a counter advances rather than resets), uninterrupted monotonic health intervals, cold initialization and real automatic transitions; a manual invocation or `run-count` alone is insufficient. Stable mode survives controller stop where promised; interruption during cutover remains recoverable; retry and boot use actual committed state rather than only RAM observation history. |
 | Rollback | Exact baseline ownership, NAT/filter order, runtime admission state and services restored; independent login and external egress verified; no unexpected dynamic permit, late writer or temporary timer remains. |
 
 ## Captured runtime behavior (version-specific evidence)
 
 | Observation | Reusable rule |
 | --- | --- |
+| A 7.25.2 CHR scheduler with `read,write,test` saw a global variable as empty each run; adding `policy` to the controller and both triggers allowed the counter to advance across invocations. | Verify cross-invocation state through the real scheduler, with the actual owner and minimum effective policies. See [Scheduler context and state](automation.md#scheduler-context-and-state-across-invocations). |
 | 7.25.2 function arguments and IP/default sentinel comparisons differed in type from their displayed values. | Inspect and normalize real values at boundaries; exercise functions rather than only parsing. |
 | A standalone `[$function ...]` in an affected nested call dispatched unexpectedly on 7.25.2 CHR; direct calls and assigned substitutions worked. | Use direct invocation for side-effect-only calls, explicit assignment for returned values; verify equivalent callers. The exact reproducer has not yet been retained. |
 | A confirmed ICMP SNAT record survived successful `remove` for about 308 ms; a later run exceeded a fixed 400 ms wait. | Poll actual ID/tuple disappearance within the original deadline, distinguish pending removal from new ownership, and verify the live residual set. |
@@ -59,6 +60,8 @@ In the 7.25.2 incident that motivated this reference, the old cleanup reached it
 | A confirmation appeared adjacent to a new CLI prompt. | Parse a unique result token without relying on a whole standalone line; cross-check real state. |
 | Bash conditional checks fell through to a succeeding output command; flattening RSC newlines altered the inverse source. | Explicit failure returns, preserve source boundaries and run the actual host orchestration in the lab. |
 | A timer and active writer could race; a lab experiment terminated the exact owning SSH session and observed undo plus no delayed write. | Verify executor fencing, recovery and timer/Safe Mode interaction, not merely timer firing. |
+
+In a subsequent CHR hard-outage experiment, the selected path changed to backup after approximately 3 seconds and backup traffic passed. Automatic return had not occurred after 120 seconds despite restored primary lease and successful probes. After correcting the scheduler permission issue, the controller retained its first-good timestamp and returned after 60 seconds of confirmed primary connectivity. These measurements apply to separate laboratory runs, not a single clean end-to-end run of the final package or the physical router. The final uninterrupted rehearsal remained pending at the time of this observation.
 
 These observations come from the deployment investigation and version-matched CHR experiments on 2026-12-10, not a promise that every RouterOS release behaves identically. The examples deliberately omit site identifiers, live addresses and private configurations.
 
