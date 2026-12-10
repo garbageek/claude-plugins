@@ -7,6 +7,30 @@
 3. Use an already provisioned trusted HTTPS REST endpoint only when the host can reach it and supports the needed command. REST requests do not hold a persistent Safe Mode session. [REST workflow](automation.md#routeros-api-and-rest).
 4. When no path is configured or reachable, report the exact blocker and give offline guidance where applicable. A cloud session needs its own reachable connector. A `stdio` process on another machine is local to its host.
 
+## SSH transport during guarded deployment
+
+Keep three checks distinct: the interactive Safe Mode owner, a separate authenticated transport for short readbacks, and a genuinely new key-authenticated connection before committing. Two SSH transports on the same LAN do not constitute two independent physical recovery paths. Keep the tested local/MAC/console recovery path available.
+
+- Establish the effective client configuration with `ssh -G <alias>` in the actual execution environment (including its user, namespace and identity/agent configuration). Verify the pinned host key, chosen identity and router identity. If authentication fails, distinguish client key selection/agent availability, transport failure, server rejection and service/session restrictions using bounded client diagnostics and router logs/state. Do not infer that Safe Mode caused a rejection just because it occurred after entering Safe Mode.
+- If the target supports OpenSSH multiplexing, use a deployment-owned control socket for repeated short verification commands, separate from the Safe Mode owner. Explicitly verify that the master is live; OpenSSH can fall back to a new connection if the socket is missing, so a successful command alone does not prove reuse. Keep requests bounded, validate complete responses, and treat a missing or failed control transport as a failed gate requiring recovery/reconciliation, not permission to skip checks. Rehearse the actual transport with the target version and execution environment.
+- A command through an existing master only verifies that the authenticated connection still works. Before committing Safe Mode or disarming rollback, require a genuinely new SSH connection with sharing disabled (`-S none -o ControlMaster=no`), the intended public-key authentication, pinned host key, and fresh router readback. Also verify client Internet/service access separately. If this fresh login fails, stop and retain the recovery mechanism; do not use the existing master as a substitute for a new login.
+- Scope socket ownership and lifetime to the deployment. Close only the owned readback master after the relevant verification/recovery phase; do not terminate the Safe Mode owner's transport or other operator sessions accidentally. Keep transport failure and target state separate, especially after writes.
+
+For an already configured OpenSSH alias, the following is an illustrative read-only transport smoke check, not a replacement for the guarded change workflow. Run as the same authorized local user and network context as the deployment, using a private, short socket path. Stop on errors and remove only the directory created for this example after its master exits.
+
+```bash
+ctl_dir=$(mktemp -d /tmp/ros-ssh.XXXXXXXX) || exit 1
+ctl="$ctl_dir/control"
+ssh -fNT -M -S "$ctl" -o ControlMaster=yes -o ControlPersist=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 router-alias
+ssh -S "$ctl" -O check router-alias
+timeout 12s ssh -T -S "$ctl" -o ControlMaster=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 router-alias '/system identity print'
+timeout 12s ssh -T -S none -o ControlMaster=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 router-alias '/system identity print'
+ssh -S "$ctl" -O exit router-alias
+rmdir "$ctl_dir"
+```
+
+The command options above are from [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1) and [ssh_config(5)](https://man.openbsd.org/ssh_config.5); see [RouterOS SSH](https://manual.mikrotik.com/docs/management-tools/ssh/) and [User](https://manual.mikrotik.com/docs/authentication-authorization-accounting/user/) for server-side behavior. Verify the installed OpenSSH client and RouterOS release. The generic example has not been executed on a RouterOS host here.
+
 ## WireSage capabilities
 
 This table describes the reviewed upstream source, not a guarantee about an installed release. Compare it with the active tool catalog and device permissions. Evaluate actual side effects even when a tool is labeled read-only. For example, a Wi-Fi scan can disconnect stations. Treat login failure, command error and genuinely empty output as different outcomes.
