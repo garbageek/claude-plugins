@@ -1,6 +1,6 @@
 # RouterOS CHR on Ubuntu Server — Installation and Isolated WAN Lab
 
-Adapted from the installation guide prepared during the RouterOS 7.25.2 WAN-failover investigation (2026-12-10). The reusable topology below uses example addresses, not a site configuration. The lab approach (QEMU on Linux, separate namespaces and two CHR instances) was exercised during that investigation; the exact generalized recipe below has not been executed as a whole. Validate it on the intended host before relying on it. Follow the [deployment validation gate](deployment-validation.md) for actual change rehearsal.
+The topology below uses example addresses, not a site configuration. Its two-router path was exercised on Ubuntu 24.04.3 with QEMU/KVM 8.2.2 from LXD, dnsmasq 2.91, and clean CHR 7.25.2 and 7.19.3 RAW images converted to QCOW2. The DHCP lease, namespace isolation, keys, PRIMARY/BACKUP/PRIMARY HTTP checks and offline snapshot commands were observed. This minimal baseline does not itself implement autonomous failover. Follow the [deployment validation gate](deployment-validation.md) for a real staged change.
 
 ## Select the runtime
 
@@ -25,6 +25,25 @@ qemu-system-x86_64 --version
 
 If KVM is unavailable, inspect host virtualization support/permissions. Where appropriate, obtain access via the host's KVM group and a new login, or use QEMU TCG (`-accel tcg -cpu max` in place of KVM/host CPU). Do not compare TCG performance to a physical router.
 
+If reusing an LXD snap on the host, its QEMU may not be on `PATH`. Check the actual binary, shared libraries and firmware directory; exact snap layout is package-specific. On the verified host the following worked for the namespaced guests:
+
+```bash
+snap=/snap/lxd/current
+libs="$snap/lib:$snap/lib/x86_64-linux-gnu:$snap/lib/x86_64-linux-gnu/ceph"
+env LD_LIBRARY_PATH="$libs" "$snap/bin/qemu-system-x86_64" --version
+env LD_LIBRARY_PATH="$libs" "$snap/bin/qemu-img" --version
+sudo runuser -u "$USER" -g "$(id -gn)" -G kvm -- test -w /dev/kvm
+```
+
+For commands below, invoke `qemu-img` through that `env` and path. In the namespaced QEMU commands, the verified launcher prefix was:
+
+```bash
+sudo ip netns exec ros-lab runuser -u "$USER" -g "$(id -gn)" -G kvm -- \
+  env LD_LIBRARY_PATH="$libs" "$snap/bin/qemu-system-x86_64" -L "$snap/share/qemu"
+```
+
+Append the guest arguments below to that prefix. Do not modify global library paths or group membership merely to run a one-off lab. Verify TAP ownership separately.
+
 ## Obtain and boot CHR
 
 The following examples pin the versions used in the original experiment (primary 7.25.2, backup 7.19.3); change them to the observed target releases for a different lab. Download official x86_64 RAW disk archives from [CHR downloads](https://mikrotik.com/download/chr) or [the archive](https://mikrotik.com/download/archive). A RAW image already contains RouterOS; no installation onto the Ubuntu system disk is needed.
@@ -43,10 +62,12 @@ For a disposable one-VM smoke check, use its own disk and an unused loopback por
 
 ```bash
 test ! -e smoke.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img smoke.qcow2
-qemu-system-x86_64 -name ros-smoke -enable-kvm -cpu host -smp 2 -m 1024 -drive file=smoke.qcow2,format=qcow2,if=virtio -nic user,model=virtio-net-pci,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 -display none -serial stdio -monitor none
+qemu-system-x86_64 -name ros-smoke -enable-kvm -cpu host -smp 2 -m 1024 -drive file=smoke.qcow2,format=qcow2,if=virtio -nic user,model=virtio-net-pci,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 -display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0 -monitor none
 ```
 
 Use the guest console for initial login/password setup and verify `/system/resource/print`, `/system/identity/print`, `/ip/address/print` and `/ip/dhcp-client/print detail`. From another terminal, try `ssh -p 22222 admin@127.0.0.1` after the guest has an address. `restrict=on` blocks ordinary guest access to host/external networks; an explicit port forward is the intended exception. This is a CLI smoke check, not a failover environment. If boot fails, check the selected image and firmware requirements. For UEFI, use the host's matching OVMF CODE/VARS files with a private writable VARS copy per guest; inspect `dpkg -L ovmf` rather than guessing paths. If serial output is absent, inspect the guest VGA console. Shut down the guest cleanly before reusing its disk.
+
+On the tested RAW images, the console prompted for `admin` with an initially empty password, then the license and a new password. Use a unique password before opening SSH. With `signal=off`, control keys go to RouterOS instead of terminating QEMU. This is also useful when exercising Safe Mode or RouterOS password prompts in a PTY.
 
 ## Isolated two-router topology
 
@@ -114,12 +135,12 @@ Run each command in a separate terminal/tmux session in the lab namespace. Use d
 
 ```bash
 cd "$HOME/routeros-lab"
-sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-primary -enable-kvm -cpu host -smp 2 -m 1024 -drive file=primary.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=p-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:01:01 -netdev tap,id=lan,ifname=p-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:01:02 -display none -serial stdio -monitor none
+sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-primary -enable-kvm -cpu host -smp 2 -m 1024 -drive file=primary.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=p-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:01:01,romfile= -netdev tap,id=lan,ifname=p-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:01:02,romfile= -display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0 -monitor none
 ```
 
 ```bash
 cd "$HOME/routeros-lab"
-sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-backup -enable-kvm -cpu host -smp 2 -m 1024 -drive file=backup.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=b-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:02:01 -netdev tap,id=lan,ifname=b-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:02:02 -display none -serial stdio -monitor none
+sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-backup -enable-kvm -cpu host -smp 2 -m 1024 -drive file=backup.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=b-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:02:01,romfile= -netdev tap,id=lan,ifname=b-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:02:02,romfile= -display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0 -monitor none
 ```
 
 ### Minimal guest baseline
@@ -148,7 +169,7 @@ Primary:
 /ip/firewall/filter/add chain=forward action=drop connection-state=new connection-nat-state=!dstnat in-interface-list=WAN
 ```
 
-Confirm the DHCP lease actually matches 192.0.2.66/24 and gateway 192.0.2.1 before relying on fixed SNAT. Observe the actual DHCP client name, not an assumed default name.
+Confirm the DHCP lease actually matches 192.0.2.66/24 and gateway 192.0.2.1 before relying on fixed SNAT. DHCP retries may be in progress immediately after configuring the interface; wait for `bound`, then verify the active route and resolved next hop. Observe the actual DHCP client name, not an assumed default name. Keep the same NIC MACs after restoring a snapshot: changing them on a reused CHR disk can create new interface records; old bindings need not follow.
 
 Backup:
 
@@ -182,11 +203,11 @@ sudo ip netns exec ros-lab ping -c 2 10.200.0.2
 sudo ip netns exec ros-lab ping -c 2 203.0.113.10
 ```
 
-Use separate known-hosts entries verified from the lab consoles and a dedicated SSH configuration, never the real router alias:
+Use separate known-hosts entries and a dedicated SSH configuration, never the real router alias. Establish which guest owns each address from its console and known virtual NIC before pinning the negotiated host key on the isolated segment. In the exercise, 7.25.2 presented an Ed25519 host key and the fresh 7.19.3 guest presented an RSA host key; the login key was Ed25519 on both. Do not confuse host keys with login keys or disable strict checking to work around a missing algorithm-specific pin. Install a new lab-only login public key from the console, then verify:
 
 ```bash
-sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -F /dev/null -o UserKnownHostsFile="$HOME/routeros-lab/known_hosts" admin@10.200.0.4
-sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -F /dev/null -o UserKnownHostsFile="$HOME/routeros-lab/known_hosts" admin@10.200.0.2
+sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/routeros-lab/known_hosts" -i "$HOME/routeros-lab/lab_ed25519" admin@10.200.0.4 '/system/identity/print'
+sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/routeros-lab/known_hosts" -i "$HOME/routeros-lab/lab_ed25519" admin@10.200.0.2 '/system/identity/print'
 ```
 
 Create distinct HTTP endpoints and run the two servers in separate foreground terminals:
@@ -218,6 +239,8 @@ sudo ip -n ros-lab route replace default via 10.200.0.4 dev br-lan
 
 Use the [acceptance matrix](deployment-validation.md) and add local UDP, DNS and authorized DNAT fixtures relevant to the actual package. Record original and reply tuples on both routers. HTTP labels identify the path but do not prove real public DNS/TLS or operator CGNAT.
 
+For timing work, distinguish full packet loss behind an intact gateway from making only ICMP fail. In the latter case, filter only echo-request for the selected synthetic destinations inside the provider namespace; preserve HTTP as an independent ground-truth check. Apply latency/loss to that namespace's veth using `tc netem`. Record each impairment and remove only the lab-owned qdisc/rules before comparing profiles. See [WAN health and timing](wan-health-timing.md).
+
 For soft outage, remove only the primary provider's synthetic addresses, leaving its gateway and DHCP alive:
 
 ```bash
@@ -236,7 +259,7 @@ For hard outage, disable and re-enable `sfp1` **inside primary-lab**, verify the
 
 ## Preserve and reset the lab
 
-Shut down both guests from their consoles with `/system/shutdown`. Confirm QEMU has exited before taking or restoring disk snapshots:
+Shut down both guests from their consoles with `/system/shutdown` and confirm the shutdown prompt. Confirm QEMU has exited before taking or restoring disk snapshots:
 
 ```bash
 cd "$HOME/routeros-lab"

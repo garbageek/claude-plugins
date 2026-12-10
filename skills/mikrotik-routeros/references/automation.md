@@ -24,6 +24,14 @@ Official references: [Scripting — variables, scopes and script permissions](ht
 ### Runtime behavior and host orchestration
 
 - Inspect `:typeof` on real returned properties and arguments; distinguish a missing field, empty value, typed false and string `"false"`. Normalize only according to the field's verified semantics. IP addresses, prefixes, durations, booleans and internal IDs are not interchangeable with their string display. Do not assume `:parse` or `dry-run` exercises functions, parameter passing, runtime types, permissions or packet forwarding. Execute the actual code in a version-matched lab.
+
+The following read-only 7.25.2 CHR invocation printed `str` then `time`. The named `limit=60s` argument was not typed like a local time literal. A type guard in a rate limiter therefore silently skipped throttling until the boundary converted and checked the value.
+
+```routeros
+:local inspect do={ :put [:typeof $limit]; :put [:typeof [:totime $limit]] }
+$inspect limit=60s
+```
+
 - Use the documented direct invocation `$function ...` for a command whose return value is unused; use `:local result [$function ...]` when consuming its result. Avoid a standalone `[$function ...]` as a substitute for a direct call. A RouterOS 7.25.2 CHR rehearsal reproduced an unexpected dispatch to a different handler with that standalone bracket form; parenthesizing a boolean argument did not resolve it, while direct invocation and explicit assignment worked in the affected code. The original minimal reproducer is not yet available, so do not generalize this into a prohibition on valid command substitution. Inspect equivalent call sites in the library, controller and operator, and execute the affected branches on the target version. See [Scripting](https://manual.mikrotik.com/docs/developer-guides/scripting/).
 - A structured `print as-value` record may omit a default-valued property. In a RouterOS 7.25.2 CHR rehearsal an enabled NAT rule omitted `disabled`; `disabled=no` filtering missed it. Establish the meaning of absent fields per menu and representation, and compare enumeration against the effective configuration before using selectors to mutate it. Do not globally equate absent with false.
 - A route may change its exposed metadata after being moved into another FIB. The 7.25.2 rehearsal observed a DHCP route with `vrf-interface` in `main` but without that field in the probe table. Verify provenance, table, active state and resolved `immediate-gw`, not incidental field presence. Read the [DHCP client](https://manual.mikrotik.com/docs/network-management/dhcp/client/) and [routing decision](https://manual.mikrotik.com/docs/user-guides/routing-and-networking-protocols/routing-decision/) docs.
