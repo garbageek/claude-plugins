@@ -48,8 +48,10 @@ Append the guest arguments below to that prefix. Do not modify global library pa
 
 The following examples pin the versions used in the original experiment (primary 7.25.2, backup 7.19.3); change them to the observed target releases for a different lab. Download official x86_64 RAW disk archives from [CHR downloads](https://mikrotik.com/download/chr) or [the archive](https://mikrotik.com/download/archive). A RAW image already contains RouterOS; no installation onto the Ubuntu system disk is needed.
 
+Use a fresh private directory. These examples use `~/routeros-chr-lab` in every terminal; choose another unused directory consistently if that one already exists. Reusing an old working disk does not validate installation from an official image.
+
 ```bash
-mkdir -p "$HOME/routeros-lab"; cd "$HOME/routeros-lab"; chmod 700 .
+mkdir -m 700 "$HOME/routeros-chr-lab" && cd "$HOME/routeros-chr-lab" || exit 1
 for v in 7.25.2 7.19.3; do (set -e; f="chr-$v.img.zip"; curl -fL --retry 2 -o "$f" "https://download.mikrotik.com/routeros/$v/$f"; unzip -t "$f"; unzip -n "$f"; test -f "chr-$v.img"; sha256sum "$f" "chr-$v.img") || exit 1; done
 test ! -e primary.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img primary.qcow2
 test ! -e backup.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.19.3.img backup.qcow2
@@ -62,12 +64,12 @@ For a disposable one-VM smoke check, use its own disk and an unused loopback por
 
 ```bash
 test ! -e smoke.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img smoke.qcow2
-qemu-system-x86_64 -name ros-smoke -enable-kvm -cpu host -smp 2 -m 1024 -drive file=smoke.qcow2,format=qcow2,if=virtio -nic user,model=virtio-net-pci,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 -display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0 -monitor none
+qemu-system-x86_64 -name ros-smoke -enable-kvm -cpu host -smp 2 -m 1024 -drive file=smoke.qcow2,format=qcow2,if=virtio -nic user,model=virtio-net-pci,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 -display curses -serial none -monitor none
 ```
 
 Use the guest console for initial login/password setup and verify `/system/resource/print`, `/system/identity/print`, `/ip/address/print` and `/ip/dhcp-client/print detail`. From another terminal, try `ssh -p 22222 admin@127.0.0.1` after the guest has an address. `restrict=on` blocks ordinary guest access to host/external networks; an explicit port forward is the intended exception. This is a CLI smoke check, not a failover environment. If boot fails, check the selected image and firmware requirements. For UEFI, use the host's matching OVMF CODE/VARS files with a private writable VARS copy per guest; inspect `dpkg -L ovmf` rather than guessing paths. If serial output is absent, inspect the guest VGA console. Shut down the guest cleanly before reusing its disk.
 
-On the tested RAW images, the console prompted for `admin` with an initially empty password, then the license and a new password. Use a unique password before opening SSH. With `signal=off`, control keys go to RouterOS instead of terminating QEMU. This is also useful when exercising Safe Mode or RouterOS password prompts in a PTY.
+The fresh 7.25.2 and 7.19.3 RAW images in the replay showed their initial login on VGA while the headless serial-only sessions stayed silent. Start with VGA on an interactive host terminal or a tmux pane (`-display curses`, if present in `qemu-system-x86_64 -display help`). If curses is unavailable, use another local VGA frontend or a private Unix-socket viewer; do not expose a VNC port on the LAN. Check the visible prompts after entering `admin` with the initial empty password, answering the license prompt, and setting a unique password. Wait for each prompt; pasting a batch of CLI lines into a VGA console can lose input. If serial access is needed, enable it in the new guest from VGA, verify it, and then use `-display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0` on the next boot. `signal=off` sends control keys to RouterOS instead of terminating QEMU.
 
 ## Isolated two-router topology
 
@@ -90,6 +92,11 @@ Inspect `sudo ip netns list` first. The three names below must be unused; if the
 ```bash
 (
   set -e
+  ns_list=$(sudo ip netns list)
+  if printf '%s\n' "$ns_list" | awk '$1 ~ /^(ros-lab|ros-link|ros-lte)$/ { exists=1 } END { exit !exists }'; then
+    printf '%s\n' 'One or more lab namespace names are in use; stop and identify them.' >&2
+    exit 1
+  fi
   for ns in ros-lab ros-link ros-lte; do sudo ip netns add "$ns"; sudo ip -n "$ns" link set lo up; done
   for br in br-lan br-link br-lte; do sudo ip -n ros-lab link add "$br" type bridge; sudo ip -n ros-lab link set "$br" up; done
   for pair in p-lan:br-lan p-wan:br-link b-lan:br-lan b-wan:br-lte; do
@@ -123,7 +130,7 @@ Check `sudo ip -n ros-lab -br address`, `sudo ip -n ros-lab link show`, and the 
 Run dnsmasq in a separate terminal, within its provider namespace (not a new system-wide service). `dnsmasq-base` supplies the binary without requiring the system daemon.
 
 ```bash
-cd "$HOME/routeros-lab"
+cd "$HOME/routeros-chr-lab" || exit 1
 sudo ip netns exec ros-link dnsmasq --conf-file=/dev/null --keep-in-foreground --port=0 --interface=wan0 --bind-interfaces --dhcp-range=192.0.2.66,192.0.2.66,255.255.255.0,5m --dhcp-option=3,192.0.2.1 --dhcp-leasefile="$PWD/link.leases" --pid-file="$PWD/link-dhcp.pid" --log-dhcp
 ```
 
@@ -134,13 +141,13 @@ For rebind/option 121 scenarios alter only this lab DHCP server and record actua
 Run each command in a separate terminal/tmux session in the lab namespace. Use different disks, stable MACs and explicit TAP attachments; do not attach the real WAN interface.
 
 ```bash
-cd "$HOME/routeros-lab"
-sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-primary -enable-kvm -cpu host -smp 2 -m 1024 -drive file=primary.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=p-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:01:01,romfile= -netdev tap,id=lan,ifname=p-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:01:02,romfile= -display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0 -monitor none
+cd "$HOME/routeros-chr-lab" || exit 1
+sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-primary -enable-kvm -cpu host -smp 2 -m 1024 -drive file=primary.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=p-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:01:01,romfile= -netdev tap,id=lan,ifname=p-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:01:02,romfile= -display curses -serial none -monitor none
 ```
 
 ```bash
-cd "$HOME/routeros-lab"
-sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-backup -enable-kvm -cpu host -smp 2 -m 1024 -drive file=backup.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=b-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:02:01,romfile= -netdev tap,id=lan,ifname=b-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:02:02,romfile= -display none -chardev stdio,id=serial0,signal=off -serial chardev:serial0 -monitor none
+cd "$HOME/routeros-chr-lab" || exit 1
+sudo ip netns exec ros-lab runuser -u "$USER" -- qemu-system-x86_64 -name ros-backup -enable-kvm -cpu host -smp 2 -m 1024 -drive file=backup.qcow2,format=qcow2,if=virtio -netdev tap,id=wan,ifname=b-wan,script=no,downscript=no -device virtio-net-pci,netdev=wan,mac=52:54:00:fa:02:01,romfile= -netdev tap,id=lan,ifname=b-lan,script=no,downscript=no -device virtio-net-pci,netdev=lan,mac=52:54:00:fa:02:02,romfile= -display curses -serial none -monitor none
 ```
 
 ### Minimal guest baseline
@@ -203,24 +210,46 @@ sudo ip netns exec ros-lab ping -c 2 10.200.0.2
 sudo ip netns exec ros-lab ping -c 2 203.0.113.10
 ```
 
-Use separate known-hosts entries and a dedicated SSH configuration, never the real router alias. Establish which guest owns each address from its console and known virtual NIC before pinning the negotiated host key on the isolated segment. In the exercise, 7.25.2 presented an Ed25519 host key and the fresh 7.19.3 guest presented an RSA host key; the login key was Ed25519 on both. Do not confuse host keys with login keys or disable strict checking to work around a missing algorithm-specific pin. Install a new lab-only login public key from the console, then verify:
+Use a new lab-only SSH key and host-key file, never the real router alias or login key. Establish the guest addresses and NIC identities from their consoles first. With only the expected lab participants present, enroll both host keys on the isolated segment. A key scan on an untrusted or production network would not establish identity. In the exercise, 7.25.2 presented an Ed25519 host key and the fresh 7.19.3 guest presented an RSA host key; the login key was Ed25519 on both.
 
 ```bash
-sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/routeros-lab/known_hosts" -i "$HOME/routeros-lab/lab_ed25519" admin@10.200.0.4 '/system/identity/print'
-sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/routeros-lab/known_hosts" -i "$HOME/routeros-lab/lab_ed25519" admin@10.200.0.2 '/system/identity/print'
+cd "$HOME/routeros-chr-lab" || exit 1
+test ! -e lab_ed25519 && ssh-keygen -q -t ed25519 -N '' -f lab_ed25519 || exit 1
+(umask 077; set -C; sudo ip netns exec ros-lab ssh-keyscan -T 4 -t ed25519,rsa 10.200.0.4 10.200.0.2 > known_hosts) || exit 1
+ssh-keygen -lf known_hosts
+ssh-keygen -F 10.200.0.4 -f known_hosts >/dev/null || exit 1
+ssh-keygen -F 10.200.0.2 -f known_hosts >/dev/null || exit 1
+```
+
+Display the public key on the host with `cat lab_ed25519.pub`. In each guest's local console, use the entire public-key line in place of the placeholder below. This enrollment needs no SSH password access and does not expose the private key to the guest.
+
+```routeros
+/file/add name=lab_ed25519.pub type=file contents="PUBLIC KEY LINE FROM lab_ed25519.pub"
+/user/ssh-keys/import user=admin public-key-file=lab_ed25519.pub
+/user/ssh-keys/print where user=admin
+/file/remove [find where name="lab_ed25519.pub"]
+```
+
+Verify the expected identity through a fresh, public-key-only connection to each guest; do not weaken strict checking when a host key is missing:
+
+```bash
+cd "$HOME/routeros-chr-lab" || exit 1
+for guest in 10.200.0.4 10.200.0.2; do
+  sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -T -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o UserKnownHostsFile="$PWD/known_hosts" -i "$PWD/lab_ed25519" "admin@$guest" '/system/identity/print' || exit 1
+done
 ```
 
 Create distinct HTTP endpoints and run the two servers in separate foreground terminals:
 
 ```bash
-mkdir -p "$HOME/routeros-lab/link-www" "$HOME/routeros-lab/lte-www"
-printf 'PRIMARY\n' > "$HOME/routeros-lab/link-www/index.html"
-printf 'BACKUP\n' > "$HOME/routeros-lab/lte-www/index.html"
-sudo ip netns exec ros-link runuser -u "$USER" -- python3 -m http.server 8080 --bind 203.0.113.10 --directory "$HOME/routeros-lab/link-www"
+mkdir -p "$HOME/routeros-chr-lab/link-www" "$HOME/routeros-chr-lab/lte-www"
+printf 'PRIMARY\n' > "$HOME/routeros-chr-lab/link-www/index.html"
+printf 'BACKUP\n' > "$HOME/routeros-chr-lab/lte-www/index.html"
+sudo ip netns exec ros-link runuser -u "$USER" -- python3 -m http.server 8080 --bind 203.0.113.10 --directory "$HOME/routeros-chr-lab/link-www"
 ```
 
 ```bash
-sudo ip netns exec ros-lte runuser -u "$USER" -- python3 -m http.server 8080 --bind 203.0.113.10 --directory "$HOME/routeros-lab/lte-www"
+sudo ip netns exec ros-lte runuser -u "$USER" -- python3 -m http.server 8080 --bind 203.0.113.10 --directory "$HOME/routeros-chr-lab/lte-www"
 ```
 
 ```bash
@@ -262,7 +291,7 @@ For hard outage, disable and re-enable `sfp1` **inside primary-lab**, verify the
 Shut down both guests from their consoles with `/system/shutdown` and confirm the shutdown prompt. Confirm QEMU has exited before taking or restoring disk snapshots:
 
 ```bash
-cd "$HOME/routeros-lab"
+cd "$HOME/routeros-chr-lab" || exit 1
 qemu-img snapshot -c baseline primary.qcow2
 qemu-img snapshot -c baseline backup.qcow2
 qemu-img snapshot -l primary.qcow2; qemu-img snapshot -l backup.qcow2
