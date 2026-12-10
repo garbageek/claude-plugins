@@ -1,6 +1,6 @@
 ---
 name: mikrotik-routeros
-description: Inspect, diagnose, configure, and verify MikroTik RouterOS networks through available MCP, SSH or RouterOS API tools. Use for MikroTik inventory, topology, client connectivity, Wi-Fi, VLANs, routing, firewall and NAT, DHCP and DNS, VPNs, LTE failover, backups, upgrades, or Safe Mode.
+description: Inspect, diagnose, configure, and verify MikroTik RouterOS networks through available MCP, SSH or RouterOS API tools. Use for MikroTik inventory, topology, client connectivity, Wi-Fi, VLANs, routing, firewall and NAT, DHCP and DNS, VPNs, LTE failover, CHR and Containerlab laboratories, backups, upgrades, or Safe Mode.
 ---
 
 # MikroTik RouterOS
@@ -14,6 +14,7 @@ Live work requires a configured management transport with access to the target. 
 - For incidents and performance, use [diagnostics](references/diagnostics.md). For NAT, policy routing, firewall or VLAN packet paths, use [packet paths](references/packet-paths.md).
 - For authorized changes, backup, migration, upgrades or recovery, use [changes and recovery](references/changes.md).
 - For RouterOS scripts, scheduled jobs, or API integrations, read [automation](references/automation.md).
+- For local CHR laboratories, configuration reproduction, and controlled network-failure experiments, use [CHR with Docker and Containerlab](references/chr-containerlab.md).
 - For a specific network, identify the site and use its supplied inventory, topology or recovery runbook. Look for relevant files in the active workspace documentation when no paths are given. Treat these files as optional site inputs, separate from this package. Verify live state before using settings from a snapshot. If a missing site input prevents verification or recovery, say exactly what remains unknown and continue with the supported portion of the task.
 
 ## Operational workflow
