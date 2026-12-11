@@ -16,7 +16,6 @@ Use configured SSH for existing devices unless the task needs a different transp
 - On RouterOS 7.25.2 CHR, a periodic WAN controller running with `read,write,test` saw its global variable as empty on each scheduled invocation. The same counter advanced `1 → 2 → 3 → 4` after adding `policy` to the script and its scheduler context. This explains a running controller that never accumulates its failback interval, without requiring a syntax error or failed WAN probe. A similar independent reproduction was reported on 7.21.3 in the [MikroTik community forum](https://forum.mikrotik.com/t/scheduler-does-not-persist-global-variables-environment-between-runs/268971).
 - For a script that requires global state, establish the minimum effective policies experimentally on the target release; in the observed controller these were `read,write,policy,test`. Align the controller and **every** invoking scheduler entry (including startup and periodic triggers) with the required rights and owner. The named-script and `use-script-permissions` calling forms have different permission semantics; neither is a way to bypass a caller's missing permissions. Do not add `policy` indiscriminately to unrelated scripts or use `dont-require-permissions=yes` to mask a state bug.
 - In an isolated lab, invoke a harmless counter through the exact production scheduler mechanism and owner for at least several consecutive runs. Observe that it advances rather than resetting to 1; inspect the declared policies, script owner, scheduler owner, `on-event`, logs and relevant environment entries without dumping unrelated variables. A manual test, incrementing scheduler `run-count` or a successful single execution cannot establish persistence across invocations. Repeat the relevant state-machine transitions under the actual triggers, checking that monotonic timestamps and counters survive ordinary ticks, reset deliberately on interruption, and initialize correctly after reboot. Do not substitute per-tick persistent configuration/file writes for volatile state merely to hide this permission problem.
-
 - Make hysteresis explainable after the fact. A periodic controller can preserve an existing WAN while resetting its continuous-good/continuous-bad interval on a long tick gap, unknown/error sample, route or lease-generation change, or a failed health probe. Preserve bounded event-level telemetry of the reset reason, previous and new monotonic sample times, qualified health, route/lease generation, and elapsed interval. Measure complete scheduled work, not just ping runtime. Singleton guards can skip scheduled invocations; a configured five-second interval is not proof of a completed observation every five seconds. Use existing diagnostics and the next natural event when available instead of injecting repeated live outages. See [deployment validation](deployment-validation.md).
 
 Official references: [Scripting — variables, scopes and script permissions](https://manual.mikrotik.com/docs/developer-guides/scripting/) and [Scheduler — permissions](https://manual.mikrotik.com/docs/system-information-and-utilities/scheduler/). The exact observed empty-global behavior is a version-specific experimental result, not a universal guarantee derived from the manuals.
@@ -28,8 +27,10 @@ Official references: [Scripting — variables, scopes and script permissions](ht
 The following read-only 7.25.2 CHR invocation printed `str` then `time`. The named `limit=60s` argument was not typed like a local time literal. A type guard in a rate limiter therefore silently skipped throttling until the boundary converted and checked the value.
 
 ```routeros
-:local inspect do={ :put [:typeof $limit]; :put [:typeof [:totime $limit]] }
-$inspect limit=60s
+{
+    :local inspect do={ :put [:typeof $limit]; :put [:typeof [:totime $limit]] }
+    $inspect limit=60s
+}
 ```
 
 - Use the documented direct invocation `$function ...` for a command whose return value is unused; use `:local result [$function ...]` when consuming its result. Avoid a standalone `[$function ...]` as a substitute for a direct call. A RouterOS 7.25.2 CHR rehearsal reproduced an unexpected dispatch to a different handler with that standalone bracket form; parenthesizing a boolean argument did not resolve it, while direct invocation and explicit assignment worked in the affected code. The original minimal reproducer is not yet available, so do not generalize this into a prohibition on valid command substitution. Inspect equivalent call sites in the library, controller and operator, and execute the affected branches on the target version. See [Scripting](https://manual.mikrotik.com/docs/developer-guides/scripting/).
@@ -37,9 +38,11 @@ $inspect limit=60s
 - A RouterOS 7.25.2 CHR `/ping count=1 as-value` returned the row directly, both for a reply and for a timeout. `count=2` returned an array of rows. Verify the structure when changing probe counts; checking `[:len $result]=1` mistook the single row's field count for a result count and classified healthy links as unknown.
 
 ```routeros
-:local one [/ping address=127.0.0.1 count=1 interval=200ms as-value]
-:local two [/ping address=127.0.0.1 count=2 interval=200ms as-value]
-:put ([:typeof ($one->"seq")] . "|" . [:typeof ($two->0)] . "|" . [:len $two])
+{
+    :local one [/ping address=127.0.0.1 count=1 interval=200ms as-value]
+    :local two [/ping address=127.0.0.1 count=2 interval=200ms as-value]
+    :put ([:typeof ($one->"seq")] . "|" . [:typeof ($two->0)] . "|" . [:len $two])
+}
 # Observed on 7.25.2: num|array|2
 ```
 

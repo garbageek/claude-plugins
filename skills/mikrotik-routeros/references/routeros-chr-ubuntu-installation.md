@@ -1,16 +1,16 @@
 # RouterOS CHR on Ubuntu Server — Installation and Isolated WAN Lab
 
-The topology below uses example addresses, not a site configuration. Its two-router path was exercised on Ubuntu 24.04.3 with QEMU/KVM 8.2.2 from LXD, dnsmasq 2.91, and clean CHR 7.25.2 and 7.19.3 RAW images converted to QCOW2. The DHCP lease, namespace isolation, keys, PRIMARY/BACKUP/PRIMARY HTTP checks and offline snapshot commands were observed. This minimal baseline does not itself implement autonomous failover. Follow the [deployment validation gate](deployment-validation.md) for a real staged change.
+The topology below uses example addresses, not a site configuration. Its two-router path was exercised on Ubuntu 24.04.3 with QEMU/KVM 8.2.2 from LXD, dnsmasq 2.91, and clean CHR 7.25.2 and 7.19.3 RAW images converted to QCOW2. The DHCP lease, namespace isolation, keys, PRIMARY/BACKUP/PRIMARY HTTP checks and offline snapshot commands were observed in that replay. The explicit shell failure handling in this revision has not been re-executed against CHR. This minimal baseline does not itself implement autonomous failover. Follow the [deployment validation gate](deployment-validation.md) for a real staged change.
 
 ## Select the runtime
 
-CHR is RouterOS for x86_64 virtual machines. Prefer an existing working QEMU/KVM installation, including an existing LXD-hosted QEMU if it can safely access KVM and TAP in an isolated network. Do not install a second hypervisor or change the host's physical interfaces merely to build a lab. Match the target RouterOS release, not the latest release. A two-router lab can use two vCPUs and 1024 MiB RAM per guest; the free CHR tier's documented egress cap is sufficient for functional checks, not hardware throughput estimates.
+This native QEMU walkthrough uses x86_64 CHR virtual machines. For declarative Docker/Containerlab labs and image platform options, see [CHR with Docker and Containerlab](chr-containerlab.md). Prefer an existing suitable runtime. For the native setup, use a working QEMU/KVM installation, including an existing LXD-hosted QEMU if it can safely access KVM and TAP in an isolated network. Do not install a second hypervisor or change the host's physical interfaces merely to build a lab. Match the target RouterOS release, not the latest release. A two-router lab can use two vCPUs and 1024 MiB RAM per guest; the free CHR tier's documented egress cap is sufficient for functional checks, not hardware throughput estimates.
 
 On an Ubuntu x86_64 host, check:
 
 ```bash
 uname -m; cat /etc/os-release; free -h; df -h "$HOME"
-command -v qemu-system-x86_64 qemu-img dnsmasq ip
+command -v qemu-system-x86_64 qemu-img dnsmasq ip curl unzip ssh ssh-keygen ssh-keyscan timeout python3
 ls -l /dev/kvm /dev/net/tun
 ```
 
@@ -18,7 +18,7 @@ Only if prerequisites are absent, install the required packages after reviewing 
 
 ```bash
 sudo apt update
-sudo apt install qemu-system-x86 qemu-utils unzip curl cpu-checker iproute2 dnsmasq-base python3
+sudo apt install qemu-system-x86 qemu-utils unzip curl cpu-checker iproute2 dnsmasq-base python3 openssh-client
 kvm-ok
 qemu-system-x86_64 --version
 ```
@@ -53,9 +53,9 @@ Use a fresh private directory. These examples use `~/routeros-chr-lab` in every 
 ```bash
 mkdir -m 700 "$HOME/routeros-chr-lab" && cd "$HOME/routeros-chr-lab" || exit 1
 for v in 7.25.2 7.19.3; do (set -e; f="chr-$v.img.zip"; curl -fL --retry 2 -o "$f" "https://download.mikrotik.com/routeros/$v/$f"; unzip -t "$f"; unzip -n "$f"; test -f "chr-$v.img"; sha256sum "$f" "chr-$v.img") || exit 1; done
-test ! -e primary.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img primary.qcow2
-test ! -e backup.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.19.3.img backup.qcow2
-qemu-img info primary.qcow2; qemu-img info backup.qcow2
+test ! -e primary.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img primary.qcow2 || exit 1
+test ! -e backup.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.19.3.img backup.qcow2 || exit 1
+qemu-img info primary.qcow2 && qemu-img info backup.qcow2 || exit 1
 ```
 
 Do not overwrite existing disks. Verify the archive and compare vendor checksums if published; locally computed hashes identify the downloaded bytes. Verify image/boot requirements of the chosen version. If the official archive is unavailable, do not silently substitute a different release.
@@ -63,7 +63,7 @@ Do not overwrite existing disks. Verify the archive and compare vendor checksums
 For a disposable one-VM smoke check, use its own disk and an unused loopback port:
 
 ```bash
-test ! -e smoke.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img smoke.qcow2
+test ! -e smoke.qcow2 && qemu-img convert -f raw -O qcow2 chr-7.25.2.img smoke.qcow2 || exit 1
 qemu-system-x86_64 -name ros-smoke -enable-kvm -cpu host -smp 2 -m 1024 -drive file=smoke.qcow2,format=qcow2,if=virtio -nic user,model=virtio-net-pci,restrict=on,ipv6=off,hostfwd=tcp:127.0.0.1:22222-:22 -display curses -serial none -monitor none
 ```
 
@@ -87,7 +87,7 @@ Both provider namespaces own 203.0.113.10 and 203.0.113.11 on loopback. These ar
 
 ### Create the isolated network
 
-Inspect `sudo ip netns list` first. The three names below must be unused; if they already exist, inspect ownership and resume or clean up the known lab rather than overwriting it. Run the following only for a new lab, as the normal management user with sudo:
+Capture root-namespace `ip -j link show`, `ip -j address show` and `ip -j route show table all` output before setup for the later isolation comparison. Inspect `sudo ip netns list` first. The three names below must be unused; if they already exist, inspect ownership and resume or clean up the known lab rather than overwriting it. Run the following only for a new lab, as the normal management user with sudo:
 
 ```bash
 (
@@ -230,12 +230,12 @@ Display the public key on the host with `cat lab_ed25519.pub`. In each guest's l
 /file/remove [find where name="lab_ed25519.pub"]
 ```
 
-Verify the expected identity through a fresh, public-key-only connection to each guest; do not weaken strict checking when a host key is missing:
+Verify the expected identity (`primary-lab` at 10.200.0.4 and `backup-lab` at 10.200.0.2) through a fresh, public-key-only connection to each guest; do not weaken strict checking when a host key is missing:
 
 ```bash
 cd "$HOME/routeros-chr-lab" || exit 1
 for guest in 10.200.0.4 10.200.0.2; do
-  sudo ip netns exec ros-lab runuser -u "$USER" -- ssh -T -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o UserKnownHostsFile="$PWD/known_hosts" -i "$PWD/lab_ed25519" "admin@$guest" '/system/identity/print' || exit 1
+  sudo ip netns exec ros-lab runuser -u "$USER" -- timeout 12s ssh -T -F /dev/null -S none -o ControlMaster=no -o BatchMode=yes -o PreferredAuthentications=publickey -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$PWD/known_hosts" -i "$PWD/lab_ed25519" "admin@$guest" '/system/identity/print' || exit 1
 done
 ```
 
@@ -256,12 +256,24 @@ sudo ip netns exec ros-lte runuser -u "$USER" -- python3 -m http.server 8080 --b
 sudo ip netns exec ros-lab curl --noproxy '*' -fsS --max-time 5 http://203.0.113.10:8080/
 ```
 
-Expect PRIMARY. For the initial fixture check only, temporarily change the **lab client** default to 10.200.0.2, confirm BACKUP and restore 10.200.0.4. The actual failover rehearsal must leave the client default unchanged.
+Expect PRIMARY. For the initial fixture check only, the following validates PRIMARY, temporarily changes the **lab client** default to 10.200.0.2, checks BACKUP, restores 10.200.0.4 and rechecks PRIMARY. On an intermediate error it attempts to restore the primary route and reports failure. The actual failover rehearsal must leave the client default unchanged.
 
 ```bash
-sudo ip -n ros-lab route replace default via 10.200.0.2 dev br-lan
-sudo ip netns exec ros-lab curl --noproxy '*' -fsS --max-time 5 http://203.0.113.10:8080/
-sudo ip -n ros-lab route replace default via 10.200.0.4 dev br-lan
+(
+  set -e
+  check_path() {
+    body=$(sudo ip netns exec ros-lab curl --noproxy '*' -fsS --max-time 5 http://203.0.113.10:8080/) || return 1
+    printf '%s\n' "$body"
+    [ "$body" = "$1" ]
+  }
+  check_path PRIMARY
+  trap 'rc=$?; sudo ip -n ros-lab route replace default via 10.200.0.4 dev br-lan || rc=1; exit "$rc"' EXIT
+  sudo ip -n ros-lab route replace default via 10.200.0.2 dev br-lan
+  check_path BACKUP
+  sudo ip -n ros-lab route replace default via 10.200.0.4 dev br-lan
+  trap - EXIT
+  check_path PRIMARY
+)
 ```
 
 ### Exercise the real deployment
@@ -288,20 +300,26 @@ For hard outage, disable and re-enable `sfp1` **inside primary-lab**, verify the
 
 ## Preserve and reset the lab
 
-Shut down both guests from their consoles with `/system/shutdown` and confirm the shutdown prompt. Confirm QEMU has exited before taking or restoring disk snapshots:
+Shut down both guests from their consoles with `/system/shutdown` and confirm the shutdown prompt. Confirm QEMU has exited before taking or restoring disk snapshots. If snapshot creation fails on either disk, reconcile both snapshot lists before retrying; do not assume the pair was created:
 
 ```bash
 cd "$HOME/routeros-chr-lab" || exit 1
-qemu-img snapshot -c baseline primary.qcow2
-qemu-img snapshot -c baseline backup.qcow2
-qemu-img snapshot -l primary.qcow2; qemu-img snapshot -l backup.qcow2
+qemu-img snapshot -c baseline primary.qcow2 && qemu-img snapshot -c baseline backup.qcow2 || exit 1
+qemu-img snapshot -l primary.qcow2 && qemu-img snapshot -l backup.qcow2 || exit 1
 ```
 
-A reset discards subsequent guest changes; do not use it on running disks:
+A reset discards subsequent guest changes; do not use it on running disks. Confirm that both baseline snapshots exist before applying either. If either operation fails, stop and reconcile both disks before booting either guest:
 
 ```bash
-qemu-img snapshot -a baseline primary.qcow2
-qemu-img snapshot -a baseline backup.qcow2
+cd "$HOME/routeros-chr-lab" || exit 1
+qemu-img snapshot -l primary.qcow2 && qemu-img snapshot -l backup.qcow2 || exit 1
+```
+
+Only after confirming the expected baseline in both lists, run:
+
+```bash
+cd "$HOME/routeros-chr-lab" || exit 1
+qemu-img snapshot -a baseline primary.qcow2 && qemu-img snapshot -a baseline backup.qcow2 || exit 1
 ```
 
 If using UEFI, retain the corresponding per-VM VARS state as well. Save the lab setup, sanitized baseline, versions, observed host paths and exact script revision in user-owned project documentation. Keep it reusable across sessions; no automatic service is required. Stop only owned lab processes; check `sudo ip netns pids ros-lab`, `ros-link` and `ros-lte` before deleting namespaces. Delete only those confirmed to belong to this lab, after the associated processes stop. Retain disks and archive as appropriate.

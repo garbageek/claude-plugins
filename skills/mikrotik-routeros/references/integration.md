@@ -19,17 +19,26 @@ Keep three checks distinct: the interactive Safe Mode owner, a separate authenti
 For an already configured OpenSSH alias, the following is an illustrative read-only transport smoke check, not a replacement for the guarded change workflow. Run as the same authorized local user and network context as the deployment, using a private, short socket path. Stop on errors and remove only the directory created for this example after its master exits.
 
 ```bash
-ctl_dir=$(mktemp -d /tmp/ros-ssh.XXXXXXXX) || exit 1
-ctl="$ctl_dir/control"
-ssh -fNT -M -S "$ctl" -o ControlMaster=yes -o ControlPersist=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 router-alias
-ssh -S "$ctl" -O check router-alias
-timeout 12s ssh -T -S "$ctl" -o ControlMaster=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 router-alias '/system identity print'
-timeout 12s ssh -T -S none -o ControlMaster=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 router-alias '/system identity print'
-ssh -S "$ctl" -O exit router-alias
-rmdir "$ctl_dir"
+(
+  set -e
+  ctl_dir=$(mktemp -d /tmp/ros-ssh.XXXXXXXX)
+  ctl="$ctl_dir/control"
+  cleanup() {
+    if [ -S "$ctl" ]; then
+      timeout 5s ssh -S "$ctl" -O exit router-alias || return 1
+    fi
+    rmdir "$ctl_dir"
+  }
+  trap 'rc=$?; cleanup || rc=1; exit "$rc"' EXIT
+  timeout 12s ssh -fNT -M -S "$ctl" -o ControlMaster=yes -o ControlPersist=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 router-alias
+  timeout 5s ssh -S "$ctl" -O check router-alias
+  timeout 12s ssh -T -S "$ctl" -o ControlMaster=no -o ProxyCommand=false -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=5 router-alias '/system identity print'
+  timeout 5s ssh -S "$ctl" -O check router-alias
+  timeout 12s ssh -T -S none -o ControlMaster=no -o BatchMode=yes -o StrictHostKeyChecking=yes -o PreferredAuthentications=publickey -o ConnectTimeout=5 router-alias '/system identity print'
+)
 ```
 
-The command options above are from [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1) and [ssh_config(5)](https://man.openbsd.org/ssh_config.5); see [RouterOS SSH](https://manual.mikrotik.com/docs/management-tools/ssh/) and [User](https://manual.mikrotik.com/docs/authentication-authorization-accounting/user/) for server-side behavior. Verify the installed OpenSSH client and RouterOS release. The generic example has not been executed on a RouterOS host here.
+The shared read deliberately sets `ProxyCommand=false` so loss of the socket fails rather than silently establishing a new network connection. The fresh read retains the configured transport. Verify the expected router identity in both outputs. If cleanup cannot close the owned master, retain its socket directory and report the failure. The command options above are from [OpenSSH ssh(1)](https://man.openbsd.org/ssh.1) and [ssh_config(5)](https://man.openbsd.org/ssh_config.5); see [RouterOS SSH](https://manual.mikrotik.com/docs/management-tools/ssh/) and [User](https://manual.mikrotik.com/docs/authentication-authorization-accounting/user/) for server-side behavior. Verify the installed OpenSSH client and RouterOS release. The generic example has not been executed on a RouterOS host here.
 
 ### Diagnose intermittent authentication failures
 

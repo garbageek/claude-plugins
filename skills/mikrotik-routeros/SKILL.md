@@ -1,6 +1,6 @@
 ---
 name: mikrotik-routeros
-description: Inspect, diagnose, configure, and verify MikroTik RouterOS networks through available MCP, SSH or RouterOS API tools. Use for MikroTik inventory, topology, client connectivity, Wi-Fi, VLANs, routing, firewall and NAT, DHCP and DNS, VPNs, LTE failover, backups, upgrades, Safe Mode, RouterOS scripting, or isolated CHR/QEMU lab setup and deployment rehearsal.
+description: Inspect, diagnose, configure, and verify MikroTik RouterOS networks through available MCP, SSH or RouterOS API tools. Use for MikroTik inventory, topology, client connectivity, Wi-Fi, VLANs, routing, firewall and NAT, DHCP and DNS, VPNs, LTE failover, backups, upgrades, Safe Mode, RouterOS scripting, or isolated CHR laboratories with QEMU or Docker/Containerlab and deployment rehearsal.
 ---
 
 # MikroTik RouterOS
@@ -15,7 +15,8 @@ Live work requires a configured management transport with access to the target. 
 - For authorized changes, backup, migration, upgrades or recovery, use [changes and recovery](references/changes.md).
 - For RouterOS scripts, scheduled jobs, or API integrations, read [automation](references/automation.md).
 - For WAN health checks, slow failback or flapping, read [WAN health and timing](references/wan-health-timing.md).
-- Before designing or applying a multi-step change that can interrupt WAN, LAN management, routing, firewall/NAT, DHCP or controller recovery, read [deployment validation and runtime pitfalls](references/deployment-validation.md). Rehearse the actual deployment and inverse on a version-matched isolated CHR lab before production; see [RouterOS CHR on Ubuntu](references/routeros-chr-ubuntu-installation.md). The lab guide also applies to standalone CHR installation. Simple bounded reads and routine low-impact changes do not require a lab.
+- For local CHR laboratories, configuration reproduction, and controlled network-failure experiments, use [CHR with Docker and Containerlab](references/chr-containerlab.md) for declarative multi-node labs or [RouterOS CHR on Ubuntu](references/routeros-chr-ubuntu-installation.md) for the exercised native QEMU/KVM setup and standalone CHR installation. Prefer an existing suitable runtime and match the target RouterOS version; the Containerlab examples are documentation-reviewed, not execution-verified.
+- Before designing or applying a multi-step change that can interrupt WAN, LAN management, routing, firewall/NAT, DHCP or controller recovery, read [deployment validation and runtime pitfalls](references/deployment-validation.md). Rehearse the actual deployment and inverse on a version-matched isolated CHR lab before production. Either lab backend is acceptable only if it can reproduce the relevant baseline, execution context, failure and recovery gates. Simple bounded reads and routine low-impact changes do not require a lab.
 - For a specific network, identify the site and use its supplied inventory, topology or recovery runbook. Look for relevant files in the active workspace documentation when no paths are given. Treat these files as optional site inputs, separate from this package. Verify live state before using settings from a snapshot. If a missing site input prevents verification or recovery, say exactly what remains unknown and continue with the supported portion of the task.
 
 ## Operational workflow
