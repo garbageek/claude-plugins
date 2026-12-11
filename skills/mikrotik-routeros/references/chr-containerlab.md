@@ -7,7 +7,7 @@
 
 ## 1. Recommended approach
 
-Use the official `mikrotik/chr` image with Containerlab's `mikrotik_chr` node kind on a Linux host with Docker and preferably KVM. Describe the topology in YAML, keep RouterOS configuration in `.rsc` files, and use ordinary Linux containers for clients, upstream routers, traffic sources, and network services.
+For declarative multi-node labs, use the official `mikrotik/chr` image with Containerlab's `mikrotik_chr` node kind on a Linux host with Docker and preferably KVM when it supports the required RouterOS version and lab behavior. Reuse an existing suitable runtime; the [native QEMU/KVM lab](routeros-chr-ubuntu-installation.md) is an execution-verified alternative for the documented baseline. For disruptive production changes, follow the common [deployment validation gate](deployment-validation.md) regardless of runtime. Describe the topology in YAML, keep RouterOS configuration in `.rsc` files, and use ordinary Linux containers for clients, upstream routers, traffic sources, and network services.
 
 Containerlab introduced this integration in [release 0.82](https://containerlab.dev/rn/0.82/) on 2026-10-22. Unlike the older `mikrotik_ros` kind, it does not require building a vrnetlab image. Use a maintained Containerlab release, no older than 0.82, and record its exact version. Later features and fixes described by the current manual must not be assumed to exist in every 0.82 release.
 
@@ -560,7 +560,7 @@ Use CHR primarily to establish software behavior and causal relationships. A dis
 
 Use this file as a supporting reference, not as the primary skill instruction file. Load it when a task benefits from reproducing RouterOS behavior in a local lab: configuration changes, scripting, DHCP, routing, firewall rules, PBR, failover, or regression investigation.
 
-The agent should select the smallest topology capable of answering the question, prefer the official CHR integration, and match the target RouterOS version. Inspect existing project artifacts and host facilities before introducing a new lab. Do not hard-code the example WAN roles, addresses, image version, or filesystem paths as universal requirements. Do not change the physical device merely to reproduce a failure. A successful virtual lab experiment does not authorize a production rollout or prove hardware equivalence.
+The agent should select the smallest topology capable of answering the question, prefer a suitable existing runtime, and match the target RouterOS version. Containerlab is a declarative option, not a replacement for verified native QEMU procedures or an exemption from the common deployment and recovery gates. Inspect existing project artifacts and host facilities before introducing a new lab. Do not hard-code the example WAN roles, addresses, image version, or filesystem paths as universal requirements. Do not change the physical device merely to reproduce a failure. A successful virtual lab experiment does not authorize a production rollout or prove hardware equivalence.
 
 Keep this reference updated when the official image, Containerlab kind, RouterOS import semantics, or runtime behavior changes. Resolve implementation-specific claims against the installed versions and report any unverified assumptions.
 
