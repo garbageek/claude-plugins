@@ -47,6 +47,11 @@ For CLI design or automation-facing command contracts, load “Automation-friend
 
 For a product that actually uses models, prompts, retrieval, or agents, load “AI and agent component contracts” in `references/implementation-patterns.md` and the matching contract in `references/templates.md`. This is conditional architecture guidance, not a new general prompt-writing route or permission to add AI to another system.
 
+If the user requests actual delegated or multi-agent execution of an accepted
+design, load [coordinate-agents](../coordinate-agents/SKILL.md) for work orders,
+worker/reviewer coordination and integration. Ordinary planning and direct
+implementation require no team setup.
+
 ## Working rules
 
 - **Inspect before asking.** Read available conversation, files, repository guidance, and decisions. Follow incomplete reads. Report unavailable or conflicting sources; do not infer absence from an empty search or filename alone.
