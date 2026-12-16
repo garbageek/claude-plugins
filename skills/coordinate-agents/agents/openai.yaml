@@ -1,0 +1,3 @@
+interface:
+  display_name: "Coordinate Agents"
+  short_description: "Delegate bounded work and verify integrated results"

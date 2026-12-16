@@ -212,6 +212,10 @@ Avoid restating obvious tool schemas in prose.
 
 Define ownership, input, expected artifact, and acceptance criteria for each delegated task. Do not delegate tasks that require hidden context unavailable to the receiving agent. Merge results against one shared success criterion.
 
+For actual authorized execution of delegated engineering work (rather than designing
+a prompt for another agent), use [coordinate-agents](../coordinate-agents/SKILL.md).
+Prompt authoring alone does not dispatch workers.
+
 ### System Prompt Check
 
 Confirm that the prompt has one clear objective, minimal necessary policy, explicit tool boundaries, actionable failure behavior, and no environment-specific assumptions that were not supplied.
