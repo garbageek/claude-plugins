@@ -10,7 +10,7 @@ Select **change plan** for a source-grounded plan of a concrete change to existi
 
 Reuse existing IDs and trace each committed requirement to a component/interface, task/work package, and observable acceptance. A dependency states the actual input that must exist and what it blocks. Label proposed sequencing/preferences separately from confirmed technical dependencies. Shared files or state can prevent supposedly independent work from being parallel.
 
-Each meaningful unit states what changes, what must not change, its observable result, and how that result can be checked. Choose validation from the actual request/project contract; distinguish source inspection, structural checks, manual/runtime observations, and explicitly requested automated checks. Do not impose tests-first, new tests, or a generic hardening phase.
+Each meaningful unit states what changes, what must not change, its observable result, and how that result can be checked. Choose validation from the actual request/project contract; distinguish source inspection, structural checks, manual/runtime observations, and existing automated checks under the delivery contract. Do not impose tests-first, new tests, or a generic hardening phase.
 
 Keep rollback/restore and continuation details proportionate to actual risk. Do not invent infrastructure, a rollout program, or operational artifacts for a text-only change. Keep one canonical explanation of shared constraints rather than repeating them in every section.
 

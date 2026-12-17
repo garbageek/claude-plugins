@@ -276,7 +276,7 @@ Recovery assessment is read-only by default; recovery actions require explicit a
 /artur-plugins:diagnose-session
 ```
 
-`debug` investigates a failing command, crash, wrong output, or regression to its root cause before any fix. Diagnosis is the default and changes nothing; a fix request authorizes the root-cause fix within scope. Re-running the reported failing command is reproduction; broader suites, new tests, and Git state changes such as bisect need an explicit request. After three unsuccessful fixes for the same failure it stops and hands the design question back.
+`debug` investigates a failing command, crash, wrong output, or regression to its root cause before any fix. Diagnosis is the default and changes nothing; a fix request authorizes the root-cause fix within scope. Re-running the reported failing command is reproduction; diagnosis and fixes use the delivery contract's verification policy for existing tests. Minimal repairs to existing tests are allowed in fix mode; new tests and Git state changes such as bisect need an explicit request. After three unsuccessful fixes for the same failure it stops and hands the design question back.
 
 `diagnose-session` reads Claude Code or Codex session transcripts on disk and reports what happened (skill triggering, plan adherence after compaction, repeated work, stumbles, unsupported completion claims, cost and time) with `path:line` evidence. Session stores stay read-only; working files go to a separate diagnosis workspace. Similar-session search, a scrubbed evidence bundle, and an issue draft are produced only on request, with approval before anything is archived or published. The report does not change skills or code; a requested change goes through `update-plugin` or `debug`.
 

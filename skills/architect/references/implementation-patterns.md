@@ -264,7 +264,7 @@ Distinguish a deterministic cache-key extension from real lookup/storage, expiry
 
 ### Evaluation and record interchange
 
-When evaluation is an explicitly requested product/research capability, preserve it independently of the no-automated-tests default. Compare against the same inputs and relevant settings, retain baseline/no-op behavior, result status, policy/backend attribution, and any actual measurements separately from human judgments. Do not invent semantic-quality scores from deterministic syntax checks or claim downstream image/product quality from prompt-level metrics.
+When evaluation is an explicitly requested product/research capability, preserve it independently of the default against adding tests or expanding coverage. Compare against the same inputs and relevant settings, retain baseline/no-op behavior, result status, policy/backend attribution, and any actual measurements separately from human judgments. Do not invent semantic-quality scores from deterministic syntax checks or claim downstream image/product quality from prompt-level metrics.
 
 For export, manual annotation, and reload workflows, distinguish the input-case schema from the exported result-record schema. Define which format round-trips nested fields, findings, Unicode, ordered source references, configuration identity, and human annotations; validate internal consistency on reload. A flattened comparison format is not automatically lossless. Scope this to a real interchange need rather than adding an evaluation repository to every AI component.
 
