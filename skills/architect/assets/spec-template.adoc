@@ -218,8 +218,8 @@ condition for temporary paths. Preserve required compatibility until retirement 
 
 <Dependency-ordered work, including a usable vertical slice without dropping the full
 target scope. Distinguish saved source changes from pending runtime checks and operator
-work. An implementation plan is not evidence that its code exists. No implicit automated-test
-or documentation tasks. Preserve an explicitly requested product evaluation capability
+work. An implementation plan is not evidence that its code exists. Run and minimally repair existing tests as part
+of verification; no unsolicited new tests, coverage expansion, or documentation tasks. Preserve an explicitly requested product evaluation capability
 without mistaking it for an unsolicited automated test suite.>
 
 === Requirement traceability

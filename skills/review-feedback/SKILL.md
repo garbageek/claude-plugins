@@ -58,9 +58,9 @@ authorized working target; do not require a PR head or create a new worktree.
 If the target is ambiguous or not writable, finish independent investigation
 and name the blocker; never force-push to bypass it. Inspect the resulting diff
 and perform project-appropriate, available structural or manual/runtime
-verification within the user's constraints. Do not create or run automated
-tests without an explicit request; do not infer end-to-end success from a green
-build or source diff.
+verification within the user's constraints. Apply the delivery contract's
+verification policy to existing tests; do not infer end-to-end success from a
+green build or source diff.
 
 **GitHub responses:** Reply to the intended comment/thread only when the user
 authorized replying. Resolve threads only when authorized, after reconciling

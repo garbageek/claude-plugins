@@ -54,9 +54,10 @@ changes execution:
    tools, and any model/time/cost limits. State where the result must be saved.
 4. **Acceptance and proof:** original criterion IDs where present, expected
    results, and permitted concrete verification steps/commands. Separate
-   structural checks from runtime evidence. Do not introduce or run tests
-   unless explicitly requested; never weaken acceptance criteria to make an
-   order easier.
+   structural checks from runtime evidence. Apply the delivery contract's
+   verification policy, including running relevant existing tests and required
+   suites and minimal repairs to existing tests within the assigned write scope.
+   Never weaken acceptance criteria to make an order easier.
 5. **Output:** status (completed, blocked, or incomplete), exact revision or
    changed paths/artifact, criterion-by-criterion observed evidence, failures,
    remaining gaps and dependencies; for review, findings and coverage limits.
@@ -77,7 +78,9 @@ context above, even when another worker completed a related milestone. Continue
 an existing worker session only to finish or repair the same order, after
 checking its current state and baseline. Reissue updated context when a
 dependency, requirement, or target revision changes; do not reuse stale
-acceptance criteria.
+acceptance criteria. Before work, each worker or reviewer must verify its actual
+checkout or snapshot against the assigned baseline/candidate, including relevant
+uncommitted changes; a host-created worktree may start at a different revision.
 
 For parallel work, give writers disjoint ownership and a defined integration
 order, or isolate them in separate authorized workspaces/branches when supported.
@@ -104,6 +107,10 @@ The reviewer must not implement or edit the candidate. If live checks require
 unavailable tools, access, or permission, record the exact coverage gap instead
 of claiming a clean result. A reviewer can be a separate native child or
 independent session, but never the candidate's implementer under another name.
+Use fresh reviewer context, not a fork of the implementation conversation.
+Provide requirements and evidence, not the implementer's conclusions as expected
+answers. Record the actual reviewer/session identity and reviewed commit or
+exact candidate snapshot, including relevant uncommitted changes.
 
 If work belongs to an existing audit ticket, use
 [audit-verification](../audit-verification/SKILL.md) for the independent verdict
@@ -146,12 +153,12 @@ available is not evidence that the task completes.
 
 For a run that spans multiple milestones, record the updated objective, frozen
 criteria, current target/revision, completed and active orders, artifacts,
-observed verification, blockers and next action in the project's existing
-authorized working record at meaningful milestones, and before an interruption
-or context switch. Keep it current as decisions change. Do not introduce
-mandatory progress or definition-of-done files for unrelated projects; if a
-new persistent record is necessary, use an authorized, recipient-accessible
-location and verify its saved contents.
+observed verification, blockers and next action in the current session,
+host-native task state or existing authorized working record at meaningful
+milestones and before an interruption or context switch. Keep it current as
+decisions change. Do not require new project state, progress or definition-of-done
+files. Use a new persistent record only for an authorized handoff when necessary;
+choose a recipient-accessible location and verify its saved contents.
 
 For an explicit context transfer or session switch requiring a full portable
 checkpoint, use [uncompromising-handover](../uncompromising-handover/SKILL.md)

@@ -25,7 +25,7 @@ Use for a final SPEC or a substantive review. Apply only relevant checks; these 
 - Existing access and ownership requirements are preserved. Applicable migrations map observable capabilities to retained or authorized changed/removed paths, including unresolved gaps. Transition phases identify authority, mixed-version compatibility, divergence handling, cutover owner, recovery limits, and evidence to retire old paths; a parallel replacement alone is not completion.
 - Operations and reliability details answer actual product requirements; load assumptions and practical limits are explicit. Timed chains include queue wait, retries, child work, and return margin in a coherent budget, with admission limits and explicit late-result/cancellation behavior. Pipeline checkpoints, repeatable-record failure, permitted quarantine versus visible stop, replay horizon, and actual progress/identity signals are defined where applicable; green process health alone is not success.
 - Implementation is ordered by dependencies and specific enough to become actionable work without inventing core architecture.
-- For contractor/team handoff, the design is specific enough to derive applicable tickets for schema/migrations, components, interfaces, user workflows, jobs/integrations, access rules, observability, deployment, and rollback without inventing architecture. Automated-test work is included only when explicitly requested.
+- For contractor/team handoff, the design is specific enough to derive applicable tickets for schema/migrations, components, interfaces, user workflows, jobs/integrations, access rules, observability, deployment, and rollback without inventing architecture. New tests, coverage expansion, and separate test-maintenance tasks are included only when explicitly requested.
 - Milestones describe demonstrable outcomes. Gathering Results identifies a measurement, data source, context/window, and target or decision still needed.
 - Core unresolved choices are visible. A draft with blocking questions is not labeled implementation-ready.
 
@@ -34,8 +34,8 @@ A statement such as "build a scalable backend" fails because ownership, interfac
 ## Verification discipline
 
 - Acceptance criteria specify observable behavior; they do not imply automated tests.
-- Default checks are manual/runtime actions with expected outcomes and evidence to inspect.
-- Automated test plans, test code, coverage targets, and test execution appear only after an explicit user request, as defined in SKILL.md.
+- Use relevant existing tests and manual/runtime actions with expected outcomes and evidence to inspect.
+- Run and minimally repair existing tests under the delivery contract; new tests, coverage targets, and other test work require an explicit request.
 - No generic testing/hardening phase or unrelated security-improvement backlog is introduced. Explicitly requested product evaluation functionality is preserved, but does not automatically authorize a test suite or demonstrate product/model quality.
 - Proposed behavior, static inspection, successful builds, and observed runtime behavior are labeled accurately.
 - Failed or unavailable verification is disclosed with its practical consequence; no unobserved success is claimed.
