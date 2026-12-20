@@ -53,7 +53,7 @@ If the workspace is absent or no ticket is returned, report it without initializ
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" next --for resolution --json
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" show 001
 # inspect current code, implement the smallest correct fix
-python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" resolve 001   --fix-commit abc123   --evidence "Implemented null-user validation in src/parser.py"   --test "manual reproducer: pass"   --changed src/parser.py   --as audit-resolution   --json
+python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" resolve 001   --fix-commit HEAD --reviewer "$IMPLEMENTER_ID"   --evidence "Implemented null-user validation in src/parser.py"   --test "manual reproducer: pass"   --changed src/parser.py   --as audit-resolution   --json
 ```
 
 ## Allowed actions
@@ -69,6 +69,16 @@ python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" re
 - never verify your own fix;
 - do not bypass dependencies;
 - do not process all tickets unless the user explicitly asks for batch/all.
+
+## Evidence and handoff
+
+Capture the accepted set and owners before editing. Recheck decision, candidate, dependencies and competing
+changes before recording. Change a harmful proposed remedy or split/reorder work when needed to preserve
+the original outcome. Explain the counterexample and reconcile affected obligations with triage. Use
+[debug](../debug/SKILL.md) for uncertain causes. Return the actual target and new resolution ID per ticket.
+For replacement or another cycle supply the current resolution ID. For archives or dirty trees use target
+before and after the check and --fix-target instead of inventing a commit. Each role stops at its boundary.
+The lead continues authorized work through verification and checks the integrated delivery.
 
 ## Stop condition
 

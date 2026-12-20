@@ -27,3 +27,7 @@ python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" ne
 
 Report observed counts, next work and health problems. Do not run `init` or
 `doctor --fix`; missing evidence is not a completed verdict.
+
+Explain empty queues with counts by exclusion, blocked stage, recovery incidents, pending decisions,
+stale prerequisites and missing coverage. Distinguish absent from empty. Use candidate-aware export and
+full records. Compare product revisions separately from ticket baselines. Reassess affected historical claims.

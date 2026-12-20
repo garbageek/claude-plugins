@@ -14,7 +14,11 @@
 **Effort:** ``
 **Priority:** ``
 **P-level:** ``
-**Decision:** `FIX`
+**Decision:** `PENDING`
+**Priority Source:** `auto`
+**Origin:** {submission ID}
+**Inspected Target:** {candidate}
+**Classification:** {defect, risk or improvement}
 **Phase:** ``
 **Fix Group:** ``
 

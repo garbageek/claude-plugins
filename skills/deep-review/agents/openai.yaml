@@ -1,5 +1,5 @@
 interface:
   display_name: "Deep Review"
-  short_description: "Trace code behavior and report evidence-backed findings"
+  short_description: "Trace behavior and identify missing outcomes"
   icon_small: "./assets/icon.png"
   icon_large: "./assets/icon.png"

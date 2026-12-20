@@ -118,3 +118,7 @@ The runtime requires `python3`; the local integration targets macOS/Linux Claude
 - `docs/audit/PROTOCOL.md` — operator quick reference.
 - `docs/audit/references/` — durable audit templates/references.
 - `scripts/audit.py` — canonical runtime and primary CLI entry point.
+
+For a report-only sweep, use discovery, deep review and read-only triage without initialization.
+For durable work use one authoritative store. See [the contract](CONTRACT.md) for cycle binding,
+target identities, intake, recovery, self-check disclosure and upgrade behavior.

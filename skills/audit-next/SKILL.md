@@ -28,3 +28,6 @@ resolution, surface `related_tickets` as optional same-file/fix-group suggestion
 not as automatic work. They have already passed FIX/dependency eligibility. State
 an empty queue accurately. Do not claim a blocked ticket ready or automatically
 start resolution/verification from a queue-inspection request.
+
+Report the actual urgency source and tie-breaks. Include downstream holds and their cause. Selection never
+reserves work. Use --reassess for independent follow-up of disclosed self-checks. An empty queue is not proof of completion.

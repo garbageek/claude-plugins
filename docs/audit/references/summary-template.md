@@ -88,3 +88,8 @@ Copy this to `{project}/audit/SUMMARY.md` when generating the final report.
 2. [ ] Triage high priority tickets
 3. [ ] {Project-specific follow-ups}
 ```
+
+## Coverage and exclusions
+
+Identify inspected source, prior comparison, unresolved journeys, blocked stages, deferred work,
+self-checks, stale evidence and next observations. Distinguish product changes from record changes.

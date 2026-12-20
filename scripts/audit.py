@@ -9,8 +9,8 @@ Common commands:
     init [--json]
     create <category> --title '...' --severity <level> [--module 'path'] [--evidence '...'] [--acceptance-criterion '...']
     open <id>... --as audit-discovery
-    resolve <id>... --fix-commit SHA --evidence '...' --test '...' --as audit-resolution
-    verify <id>... --status PASS --verified-commit SHA --criterion 'AC1: pass - ...' --evidence '...' --test '...' --verdict '...' --as audit-verification
+    resolve <id>... --reviewer IMPLEMENTER --fix-commit SHA --evidence '...' --test '...' --as audit-resolution
+    verify <id> --resolution-id CYCLE --reviewer REVIEWER --status PASS --verified-commit SHA --criterion 'AC1: pass - ...' --evidence '...' --test '...' --verdict '...' --as audit-verification
     list [--status STATUS] [--category CAT] [--severity SEV] [--unverified] [--json]
     show <id>...
     status <id>... [--json]
@@ -26,6 +26,7 @@ Run from the project root directory, or pass --root /path/to/project. The plugin
 from __future__ import annotations
 
 import argparse
+import uuid
 import errno
 import hashlib
 import json
@@ -62,12 +63,12 @@ ACTOR_ROLES: dict[str, set[str]] = {
 ALLOWED_TRANSITIONS: dict[str, set[str]] = {
     "DRAFT": {"OPEN", "INVALID"},
     "OPEN": {"READY_FOR_VERIFICATION", "BLOCKED", "WONTFIX", "INVALID"},
-    "READY_FOR_VERIFICATION": {"PASS", "PARTIAL", "FAIL", "REGRESS", "BLOCKED", "WONTFIX", "INVALID"},
+    "READY_FOR_VERIFICATION": {"PASS", "PARTIAL", "FAIL", "BLOCKED", "WONTFIX", "INVALID"},
     "PARTIAL": {"READY_FOR_VERIFICATION", "PASS", "FAIL", "BLOCKED", "WONTFIX", "INVALID"},
     "FAIL": {"READY_FOR_VERIFICATION", "WONTFIX", "INVALID", "BLOCKED"},
     "REGRESS": {"READY_FOR_VERIFICATION", "PASS", "PARTIAL", "FAIL", "BLOCKED", "WONTFIX", "INVALID"},
-    "BLOCKED": {"OPEN", "READY_FOR_VERIFICATION", "PASS", "PARTIAL", "FAIL", "WONTFIX", "INVALID"},
-    "PASS": {"REGRESS"},
+    "BLOCKED": {"WONTFIX", "INVALID"},
+    "PASS": {"REGRESS", "READY_FOR_VERIFICATION"},
     "WONTFIX": {"OPEN"},
     "INVALID": {"OPEN"},
 }
@@ -204,8 +205,7 @@ _PLACEHOLDER_RE = re.compile(
 )
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "?": 4, "unknown": 4}
 _PLEVEL_ORDER = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "": 4, "?": 4}
-_PASS_LIKE = {"PASS"}
-TRIAGE_DECISIONS = {"FIX", "DEFER", "WONTFIX", "DUPLICATE"}
+TRIAGE_DECISIONS = {"PENDING", "FIX", "DEFER", "WONTFIX", "DUPLICATE"}
 FIX_GROUP_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
@@ -224,6 +224,9 @@ class ItemResult:
     path: str = ""
     status: str = ""
     error: str = ""
+    resolution_id: str = ""
+    target: str = ""
+    observation_id: str = ""
 
 
 @dataclass
@@ -328,7 +331,8 @@ def _touch_gitkeep(directory: Path) -> bool:
 def _audit_readme_text() -> str:
     return """# Audit Workflow
 
-This directory stores machine-managed audit tickets and independent verification records.
+This directory stores machine-managed audit tickets and cycle-bound verification records.
+Run target before and after checks. Self-checks are separate from independent PASS.
 
 ## Canonical flow
 
@@ -356,7 +360,7 @@ Use `python3 /path/to/artur-plugins/scripts/audit.py --root /path/to/project exp
 def _triage_readme_text() -> str:
     return """# Audit Triage
 
-Ticket headers own triage decisions, priority, dependencies, and optional fix groups.
+New observations start PENDING. Triage explicitly selects FIX and records priorities, dependencies and fix groups.
 Triage reports and roadmaps summarize the exported ticket state; editing reports does not change scheduling.
 
 Apply decisions using `python3 /path/to/artur-plugins/scripts/audit.py --root /path/to/project triage set ...` and `deps add ...`. If MCP is explicitly registered, `audit_triage_set` and `audit_dependency_add` are also available.
@@ -679,10 +683,13 @@ def _acceptance_criteria(ticket_text: str) -> dict[str, str]:
         line.strip() for _, _, line, active in _markdown_lines(content)
         if active and re.match(r"^\s*[-*+]\s+", line)
     ]
-    return {
-        cid: description for cid, description in _criterion_definitions(items)
-        if _meaningful_content(description)
-    }
+    result = {}
+    for cid, description in _criterion_definitions(items):
+        if _meaningful_content(description):
+            result[cid] = description
+        elif re.search(r"\b" + cid + r"\s*[:.-]", content, re.I):
+            raise AuditError(f"unfinished criterion {cid}")
+    return result
 
 
 _CRITERION_RESULT_RE = re.compile(
@@ -699,23 +706,18 @@ def _criterion_result(raw: str) -> tuple[str, str] | None:
 
 
 def _criteria_result_ids(text: str) -> set[str]:
-    # Later entries within one section supersede earlier entries. Separate
-    # sections have no shared timestamps: conflicting active results cannot PASS.
+    # Superseded results belong in the archive. Conflicting active results cannot PASS.
     states: dict[str, set[str]] = {}
     for section in ("## Criteria Results", "## Verification Checklist"):
-        latest: dict[str, str] = {}
         for _, _, line, active in _markdown_lines(_section_content(text, section)):
             parsed = _criterion_result(line) if active else None
             if parsed:
-                latest[parsed[0]] = parsed[1]
-        for cid, result in latest.items():
-            states.setdefault(cid, set()).add(result)
+                states.setdefault(parsed[0], set()).add(parsed[1])
     return {cid for cid, results in states.items() if results == {"pass"}}
 
 
 def _append_criterion_results(text: str, criteria: Sequence[str]) -> str:
     lines: list[str] = []
-    updated_ids: set[str] = set()
     for raw in criteria:
         raw = raw.strip()
         if not raw:
@@ -725,23 +727,10 @@ def _append_criterion_results(text: str, criteria: Sequence[str]) -> str:
         parsed = _criterion_result(raw)
         if not parsed:
             raise AuditError(f"invalid criterion result: {raw!r}; use 'AC1: pass - observed result'", 2)
-        updated_ids.add(parsed[0])
         lines.append(f"- [{'x' if parsed and parsed[1] == 'pass' else ' '}] {raw}")
     if not lines:
         return text
 
-    # Preserve superseded checklist proof before the fresh CLI result. Leaving
-    # contradictory copies active would make a valid new PASS fail doctor.
-    checklist = _section_content(text, "## Verification Checklist")
-    if checklist and updated_ids:
-        kept: list[str] = []
-        superseded: list[str] = []
-        for _, _, line, active in _markdown_lines(checklist):
-            parsed = _criterion_result(line) if active else None
-            (superseded if parsed and parsed[0] in updated_ids else kept).append(line.rstrip("\r\n"))
-        if superseded:
-            text = _append_to_section(text, "## Criteria Results", "\n".join(superseded))
-            text = _replace_section(text, "## Verification Checklist", "\n".join(kept))
     return _append_to_section(text, "## Criteria Results", "\n".join(lines))
 
 
@@ -757,7 +746,17 @@ def _archive_verification(text: str, *, include_resolution: bool) -> str:
     sections = ["Criteria Results", "Verification Checklist", "Evidence", "Test Verification", "Verdict"]
     if include_resolution:
         sections = ["Resolution Evidence", "Current State", *sections]
-    fields = ["Verified Date", "Verified By", "Verified Commit"]
+    fields = [
+        "Verified Date",
+        "Verified By",
+        "Verified Commit",
+        "Reviewer",
+        "Review Mode",
+        "Verified Target",
+        "Integration",
+        "Self Check",
+        "Observation Id",
+    ]
     proof_sections = [section for section in sections if section != "Verdict"]
     # The default OPEN verdict and unchecked checklist are not verification
     # proof. Archiving them on the first resolve creates meaningless history.
@@ -765,7 +764,20 @@ def _archive_verification(text: str, *, include_resolution: bool) -> str:
     has_proof |= any(_field(text, label) for label in ["Resolved By", "Fix Commit", *fields])
     if has_proof:
         snapshot = [f"### Archived at {datetime.now().isoformat(timespec='seconds')}"]
-        for label in ["Verification Status", "Resolved Date", "Resolved By", "Fix Commit", *fields]:
+        for label in [
+            "Verification Status",
+            "Resolved Date",
+            "Resolved By",
+            "Fix Commit",
+            "Fix Target",
+            "Resolution Id",
+            "Obligation Digest",
+            "Resolver",
+            "Scope",
+            "Generated",
+            "Relied On",
+            *fields,
+        ]:
             value = _field(text, label)
             if value:
                 snapshot.append(f"**{label}:** `{value}`")
@@ -830,10 +842,24 @@ def parse_ticket(path: Path, text: Optional[str] = None) -> dict[str, Any]:
         "impact": _field(text, "Impact"),
         "effort": _field(text, "Effort"),
         "priority": _field(text, "Priority"),
-        "p_level": _field(text, "P-level").upper(),
+        "p_level": _field(text, "P-level").upper() or _band(text),
         "decision": _field(text, "Decision").upper(),
         "phase": _field(text, "Phase"),
         "fix_group": _field(text, "Fix Group"),
+        "origin": _field(text, "Origin"),
+        "legacy_fix": not _field(text, "Format") and _field(text, "Decision") == "FIX",
+        "classification": _field(text, "Classification"),
+        "owner": _field(text, "Owner"),
+        "inspected_target": _field(text, "Inspected Target"),
+        "ordering": _split_ids(_field(text, "Ordering")),
+        "ordering_reasons": _field(text, "Ordering Reasons"),
+        "priority_source": _field(text, "Priority Source") or "legacy",
+        "duplicate_of": _field(text, "Duplicate Of"),
+        "decision_reason": _field(text, "Decision Reason"),
+        "assignment": _field(text, "Assignment"),
+        "evidence": _section_content(text, "## Evidence"),
+        "criteria": _section_content(text, "## Acceptance Criteria"),
+        "suggested_verification": _section_content(text, "## Suggested Verification"),
         "path": str(path),
         "_path": path,
         "_text": text,
@@ -863,7 +889,7 @@ def parse_verification(path: Path) -> dict[str, Any]:
     }
 
 
-def load_records() -> list[dict[str, Any]]:
+def load_records(candidate=None) -> list[dict[str, Any]]:
     verif_index: dict[int, dict[str, Any]] = {}
     for path in _named_verif_files():
         v = parse_verification(path)
@@ -900,6 +926,44 @@ def load_records() -> list[dict[str, Any]]:
             "ticket_hash": _hash_file(path),
             "verification_hash": _hash_file(Path(v["path"])) if v.get("path") else "",
         }
+        vt = v.get("_text", "")
+        for name in (
+            "observation_id",
+            "resolution_id",
+            "fix_target",
+            "verified_target",
+            "obligation_digest",
+            "review_mode",
+            "reviewer",
+            "resolver",
+            "scope",
+            "generated",
+            "relied_on",
+            "interrupted",
+            "self_check",
+        ):
+            record[name] = _field(vt, name.replace("_", " ").title())
+        record["diagnostic"] = ""
+        try:
+            _structural_check(t["_text"])
+            if vt:
+                _structural_check(vt, verification=True)
+            if record["status"] == "PASS" and not record["resolution_id"]:
+                raise AuditError("historical PASS needs reassessment")
+            if record["status"] == "READY_FOR_VERIFICATION" and not record["resolution_id"]:
+                raise AuditError("legacy resolution requires refresh")
+            if record["resolution_id"] and record["obligation_digest"] != _obligation(t["_text"]):
+                raise AuditError("criteria_changed")
+            if record["status"] in {"PASS", "READY_FOR_VERIFICATION"}:
+                _validate_transition_requirements(record["status"], path, vt)
+                if record["status"] == "PASS" and record["review_mode"] != "independent":
+                    raise AuditError("not independently verified")
+            elif record["status"] != "DRAFT":
+                ready, missing = _ticket_ready_for_open(t["_text"])
+                if not ready:
+                    raise AuditError(str(missing))
+        except AuditError as exc:
+            record["diagnostic"] = exc.message
         records.append(record)
 
     ticket_nums = {r["num"] for r in records if r["num"] is not None}
@@ -921,6 +985,7 @@ def load_records() -> list[dict[str, Any]]:
                 "depends_on": [],
                 "blocks": [],
             })
+    _record_view(records, candidate)
     return sorted(records, key=lambda r: (r.get("num") is None, r.get("num") or 10**9))
 
 
@@ -955,6 +1020,7 @@ def _validate_transition(current: str, target: str) -> None:
 
 
 def _ticket_ready_for_open(ticket_text: str) -> tuple[bool, list[str]]:
+    _structural_check(ticket_text)
     missing = [
         section for section in ("## Description", "## Evidence", "## Suggested Verification")
         if not _has_nonplaceholder_content(ticket_text, section)
@@ -996,13 +1062,25 @@ def _validate_transition_requirements(target: str, ticket_path: Optional[Path], 
     """Validate the record that will actually be persisted, not CLI argument truthiness."""
     if ticket_path is None:
         raise AuditError(f"{target} requires an existing ticket file", 2)
+    _structural_check(verif_text, verification=True)
     if target not in {"DRAFT", "INVALID", "WONTFIX"}:
         ready, missing = _ticket_ready_for_open(ticket_path.read_text(encoding="utf-8"))
         if not ready:
             raise AuditError(f"{target} requires evidence-ready ticket content; missing: {', '.join(missing)}", 2)
+    if target == "PASS" and _field(verif_text, "Review Mode") == "independent":
+        if (
+            not _field(verif_text, "Observation Id")
+            or not _field(verif_text, "Resolver")
+            or _field(verif_text, "Resolver") == _field(verif_text, "Reviewer")
+        ):
+            raise AuditError("missing independent observation")
+    if target == "PASS" and (
+        not _field(verif_text, "Reviewer") or _field(verif_text, "Review Mode") not in {"independent", "self"}
+    ):
+        raise AuditError("missing review identity or mode")
     if target == "READY_FOR_VERIFICATION":
-        if not _meaningful_content(_field(verif_text, "Fix Commit")):
-            raise AuditError("READY_FOR_VERIFICATION requires --fix-commit", 2)
+        if not _field(verif_text, "Fix Target"):
+            raise AuditError("missing resolution target")
         if not _has_nonplaceholder_content(verif_text, "## Resolution Evidence"):
             raise AuditError("READY_FOR_VERIFICATION requires non-placeholder resolution evidence", 2)
         if not _has_nonplaceholder_content(verif_text, "## Test Verification"):
@@ -1011,8 +1089,26 @@ def _validate_transition_requirements(target: str, ticket_path: Optional[Path], 
         ok, missing = _pass_ready(ticket_path, verif_text)
         if not ok:
             raise AuditError("PASS requirements not met: " + "; ".join(missing), 2)
-        if not _meaningful_content(_field(verif_text, "Verified Commit")):
-            raise AuditError("PASS requires --verified-commit or existing Verified Commit", 2)
+        if not _field(verif_text, "Verified Target") or not _field(verif_text, "Fix Target"):
+            raise AuditError("missing checked candidate")
+    if target in {"READY_FOR_VERIFICATION", "PASS"}:
+        if not _has_nonplaceholder_content(verif_text, "## Resolution Evidence") or not _field(
+            verif_text, "Resolver"
+        ):
+            raise AuditError("missing implementation evidence or resolver")
+        if not _field(verif_text, "Resolution Id") or _field(verif_text, "Obligation Digest") != _obligation(
+            ticket_path.read_text()
+        ):
+            raise AuditError("missing cycle or criteria_changed")
+    if target in {"FAIL", "REGRESS", "PARTIAL"}:
+        if not all(
+            _has_nonplaceholder_content(verif_text, "## " + k)
+            for k in ("Criteria Results", "Evidence", "Test Verification")
+        ):
+            raise AuditError("incomplete failure evidence")
+        verdict = _section_content(verif_text, "## Verdict")
+        if not verdict.startswith(f"**{target}**") or not _meaningful_content(verdict):
+            raise AuditError("missing negative verdict")
     if target in {"WONTFIX", "INVALID", "BLOCKED"}:
         verdict = _section_content(verif_text, "## Verdict")
         label = re.match(r"^\*\*(\w+)\*\*", verdict)
@@ -1080,6 +1176,677 @@ def _hash_file(path: Path) -> str:
 # ──────────────────────────────────────────────────────────────────────────────
 
 
+def _digest(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _fields(text, **values):
+    for key, value in values.items():
+        text = _set_ticket_field(
+            text,
+            "Severity" if _field(text, "Severity") else "Original Severity",
+            key.replace("_", " ").title(),
+            str(value),
+        )
+    return text
+
+
+def _structural_check(text, *, verification=False):
+    keys = set()
+    for _, _, line, active in _markdown_lines(_metadata_header(text)):
+        if active and (m := re.match(r"^\s*\*\*([^:]+):\*\*", line)):
+            if m[1] in keys:
+                raise AuditError(f"duplicate field: {m[1]}")
+            keys.add(m[1])
+    sections = set()
+    for _, _, line, active in _markdown_lines(text):
+        if active and re.match(r"^##[ \t]", line):
+            heading = "## " + line[2:].strip()
+            if heading in sections:
+                raise AuditError(f"duplicate section: {heading}")
+            sections.add(heading)
+    required = (
+        ["Verdict", "Criteria Results", "Evidence", "Test Verification", "Verification History"]
+        if verification
+        else ["Description", "Evidence", "Acceptance Criteria", "Suggested Verification"]
+    )
+    for key in required:
+        if "## " + key not in sections:
+            raise AuditError(f"missing section: {key}")
+
+
+def _safe_input(*values):
+    for value in values:
+        if not isinstance(value, (str, type(None))):
+            raise AuditError("expected a text field")
+        if not value:
+            continue
+        probe = list(_markdown_lines(value + "\n## End\n"))
+        if not probe[-1][3] or any(active and re.match(r"^##(?:\s|$)", line) for _, _, line, active in probe[:-1]):
+            raise AuditError("quote Markdown headings and close fences/comments inside fields")
+
+
+def _obligation(text):
+    _structural_check(text)
+    return _digest(
+        [
+            _acceptance_criteria(text),
+            _section_content(text, "## Description"),
+            _section_content(text, "## Expected Behavior"),
+        ]
+    )
+
+
+def _git(*args):
+    p = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+    if p.returncode:
+        raise AuditError("Cannot establish Git target: " + p.stderr.strip())
+    return p.stdout.strip()
+
+
+def _generated_paths(raw):
+    paths = json.loads(raw or "[]")
+    if not isinstance(paths, list) or not all(
+        isinstance(item, str)
+        and Path(item).parts
+        and not Path(item).is_absolute()
+        and ".." not in Path(item).parts
+        and Path(item).as_posix() == item
+        for item in paths
+    ):
+        raise AuditError("generated must be a JSON array of exact scope-relative output paths")
+    return sorted(set(paths))
+
+
+def _target(scope=".", generated=None):
+    """Identify the delivered content, including untracked inputs in scope."""
+    folder = (ROOT / scope).resolve()
+    if (
+        not folder.is_relative_to(ROOT)
+        or not folder.is_dir()
+        or folder.is_relative_to(ROOT / "audit")
+        or ".git" in folder.relative_to(ROOT).parts
+    ):
+        raise AuditError("scope must be a project directory")
+    generated = _generated_paths(generated)
+    excluded = {folder / name for name in generated}
+    files = []
+    for parent, dirs, names in os.walk(folder, onerror=_raise_walk_error):
+        path = Path(parent)
+        for d in dirs.copy():
+            if d == ".git" or path / d == ROOT / "audit" or path / d in excluded:
+                dirs.remove(d)
+            elif (path / d).is_symlink():
+                dirs.remove(d)
+                names.append(d)
+        for name in names:
+            p = path / name
+            if name == ".git" or p in excluded:
+                continue
+            rel = p.relative_to(ROOT).as_posix()
+            if p.is_symlink():
+                files.append((rel, "link", os.readlink(p)))
+            elif p.is_file():
+                files.append((rel, "exec" if p.stat().st_mode & 0o111 else "file", _hash_file(p)))
+            else:
+                raise AuditError(f"unsupported input {rel}")
+    return "content:" + _digest([folder.relative_to(ROOT).as_posix(), generated, sorted(files)])
+
+
+def _raise_walk_error(error):
+    raise error
+
+
+def _candidate(commit, target, scope, generated):
+    if bool(commit) == bool(target):
+        raise AuditError("supply exactly one Git commit or content target")
+    observed = _target(scope, generated)
+    if target:
+        if target != observed:
+            raise AuditError("target changed since observation")
+        return "", observed
+    sha = _git("rev-parse", "--verify", "--end-of-options", commit + "^{commit}")
+    if sha != _git("rev-parse", "HEAD"):
+        raise AuditError("commit is not the checked-out candidate")
+    if _git("status", "--porcelain", "--untracked-files=all", "--", scope, ":(exclude)audit"):
+        raise AuditError("use a content target for a dirty candidate")
+    return sha, observed
+
+
+def _observation(row):
+    return _digest([row["resolution_id"], row["observation_id"], row["verified_target"], row["verified_commit"]])
+
+
+def _record_view(records, candidate=None):
+    by_id = {r["id"]: r for r in records}
+    if _dependency_issues(records):
+        for r in records:
+            r.update(
+                eligible=False, exclusion="invalid graph", applicable=False, dependency_holds=["invalid graph"]
+            )
+        return
+    for key in TopologicalSorter({k: r["depends_on"] for k, r in by_id.items()}).static_order():
+        r = by_id[key]
+        if not r["path"]:
+            r.update(eligible=False, applicable=False, exclusion="orphan")
+            continue
+        reasons = []
+        try:
+            refs = json.loads(r["relied_on"] or "{}")
+        except ValueError:
+            refs = None
+        if not isinstance(refs, dict):
+            refs = {}
+            r["diagnostic"] = "invalid prerequisite record"
+        for dep in r["depends_on"]:
+            prior = by_id[dep]
+            if dep in r["ordering"] and dep in refs:
+                continue
+            if not prior["applicable"]:
+                reasons.append(dep + " " + (prior["exclusion"] or prior["status"]))
+            elif r["resolution_id"] and refs.get(dep) != _observation(prior):
+                reasons.append(dep + " changed")
+        status = r["status"]
+        r["dependency_holds"] = reasons
+        r["applicability"] = (
+            "unassessed" if not candidate else "matching" if candidate == r["verified_target"] else "different"
+        )
+        r["applicable"] = bool(
+            status == "PASS"
+            and r["resolution_id"]
+            and not reasons
+            and not r["diagnostic"]
+            and (not candidate or r["verified_target"] == candidate)
+        )
+        if not r["verification_path"]:
+            why = "recovery_required"
+            r["recovery_path"] = str(VERIF_DIR / Path(r["path"]).name)
+        elif r["diagnostic"]:
+            why = r["diagnostic"]
+        elif status == "PASS":
+            why = "verified" if r["applicable"] else "historical or stale PASS"
+        elif status == "READY_FOR_VERIFICATION" and candidate and candidate != r["fix_target"]:
+            why = "candidate differs from fix"
+        elif status == "READY_FOR_VERIFICATION" and r["decision"] != "FIX":
+            why = "reconcile " + r["decision"]
+        elif status == "READY_FOR_VERIFICATION":
+            why = "self_checked" if r["review_mode"] == "self" else "awaiting verification"
+        elif status not in {"OPEN", "PARTIAL", "FAIL", "REGRESS"}:
+            why = status
+        elif r.get("legacy_fix"):
+            why = "review legacy FIX"
+        elif r["decision"] != "FIX":
+            why = r["decision"]
+        else:
+            why = ""
+        if reasons and r["verification_path"]:
+            why = "depends on " + ", ".join(reasons)
+        r.update(eligible=not why, exclusion=why)
+
+
+def _active_record(num):
+    records = load_records()
+    row = next((r for r in records if r["num"] == num and r["path"]), None)
+    if not row:
+        raise AuditError("unknown ticket")
+    return row, {r["id"]: r for r in records}
+
+
+def _prepare_attempt(num, text, body, status, current, args, fix, verified, evidence, test, verdict, criteria):
+    row, index = _active_record(num)
+    cycle = row["resolution_id"]
+    digest = _obligation(body) if status not in {"INVALID", "WONTFIX"} else row["obligation_digest"]
+    scope = args.scope or row["scope"] or "."
+    generated = row["generated"] or "[]"
+    if getattr(args, "generated", None) is not None:
+        if status != "READY_FOR_VERIFICATION":
+            raise AuditError("only resolution can define the scope exclusions")
+        generated = json.dumps(_generated_paths(args.generated))
+    if status == "READY_FOR_VERIFICATION":
+        if row["diagnostic"] == "criteria_changed":
+            raise AuditError("criteria_changed: preserve the original and register a linked successor")
+        if row["assignment"] and args.assignment != row["assignment"]:
+            raise AuditError("assignment changed")
+        if row["owner"] and args.reviewer != row["owner"]:
+            raise AuditError("assignment changed")
+        if current == "PASS" and row["applicable"] and row["verified_target"] == _target(scope, generated):
+            raise AuditError("record a regression or identify stale proof before re-resolution")
+        if args.resolution_id != (cycle or None):
+            raise AuditError("stale_resolution: expected current cycle for replacement")
+        _check_resolution_eligibility(row, index)
+
+        fix, target = _candidate(fix, args.fix_target, scope, generated)
+        if (
+            not _meaningful_content(args.reviewer or "")
+            or not test
+            or not evidence
+            or not _meaningful_content(test)
+            or not _meaningful_content(_evidence_text(evidence))
+        ):
+            raise AuditError("resolver identity (--reviewer), fresh resolution evidence and test required")
+        refs = {d: _observation(index[d]) for d in row["depends_on"]}
+        text = _archive_verification(text, include_resolution=True)
+        text = _fields(
+            text,
+            format=2,
+            resolution_id=uuid.uuid4().hex,
+            obligation_digest=digest,
+            scope=scope,
+            generated=generated,
+            fix_target=target,
+            fix_commit=fix,
+            verified_target="",
+            review_mode="",
+            reviewer="",
+            relied_on=json.dumps(refs, sort_keys=True),
+            resolver=args.reviewer or "",
+            resolution_check=_digest(test),
+        )
+        return text, fix, verified
+    if status in {"DRAFT", "OPEN"}:
+        if _field(body, "Duplicate Of"):
+            raise AuditError("retired duplicate: create a linked successor")
+        if current == "BLOCKED":
+            raise AuditError("use resume")
+        return text, fix, verified
+    if args.resolution_id != (cycle or None):
+        raise AuditError("stale_resolution: refresh the ticket")
+    if cycle and row["obligation_digest"] != digest:
+        raise AuditError("criteria_changed")
+    if status == "BLOCKED":
+        if verified or criteria or test or evidence:
+            raise AuditError("put the obstacle and next observation in --reason, preserve active proof")
+        if not _meaningful_content(verdict or ""):
+            raise AuditError("state the obstacle and resumption condition")
+        if current != "BLOCKED":
+            text = _fields(text, interrupted=current)
+        return text, fix, verified
+    if status in {"INVALID", "WONTFIX"}:
+        if not _meaningful_content(verdict or ""):
+            raise AuditError("provide a disposition reason")
+        return text, fix, verified
+    if not cycle or current == "BLOCKED":
+        raise AuditError("resume and establish the current resolution first")
+    if status in {"PASS", "PARTIAL", "FAIL"} and (
+        row.get("dependency_holds") or row["diagnostic"] or row["decision"] != "FIX"
+    ):
+        raise AuditError("dependency or record needs reassessment")
+    verified, observed = _candidate(verified, args.verified_target, scope, generated)
+    if scope != row["scope"]:
+        raise AuditError("scope changed")
+    if status == "REGRESS" and (row["review_mode"] != "independent" or not row["observation_id"]):
+        raise AuditError("REGRESS requires a previously established PASS")
+    if status != "REGRESS":
+        if verified and row["fix_commit"] and verified != row["fix_commit"]:
+            _git("merge-base", "--is-ancestor", row["fix_commit"], verified)
+            if not args.integration or not _meaningful_content(args.integration):
+                raise AuditError("describe the integration check")
+        elif observed != row["fix_target"]:
+            raise AuditError("candidate differs from fix, register a new resolution")
+    if not all(_meaningful_content(x or "") for x in (test, verdict, args.reviewer, _evidence_text(evidence))):
+        raise AuditError("fresh reviewer, evidence, executed check and verdict required")
+    if not criteria or any(
+        not _criterion_result(c) or not _meaningful_content(_CRITERION_RESULT_RE.sub("", c.strip()))
+        for c in criteria
+    ):
+        raise AuditError("include criterion results with observations")
+    results = [_criterion_result(c) for c in criteria]
+    if len(dict(results)) != len(results):
+        raise AuditError("one result per criterion per attempt")
+    if status == "PARTIAL" and not any(v in {"pass", "partial"} for _, v in results):
+        raise AuditError("identify the proven subset or report FAIL")
+    if status in {"FAIL", "REGRESS"} and not any(v in {"fail", "regress"} for _, v in results):
+        raise AuditError("identify a failed criterion")
+    if status == "PARTIAL" and not any(v in {"fail", "partial", "regress"} for _, v in results):
+        raise AuditError("identify a failed obligation, or block on missing evidence")
+    if args.self_check is not None:
+        if args.reviewer != row["resolver"] or status != "PASS" or not _meaningful_content(args.self_check):
+            raise AuditError("self-check requires a disclosed justification")
+    elif row["resolver"] and row["resolver"] == args.reviewer:
+        raise AuditError("implementer must disclose self-check")
+    text = _archive_verification(text, include_resolution=False)
+    text = _fields(
+        text,
+        observation_id=uuid.uuid4().hex,
+        verified_target=observed,
+        review_mode="self" if args.self_check else "independent",
+        reviewer=args.reviewer,
+        self_check=args.self_check or "",
+        integration=args.integration or "",
+    )
+    return text, fix, verified
+
+
+def _band(text):
+    impact = _int_or_default(_field(text, "Impact"), 0)
+    return "P" + str(min(3, 5 - impact if impact else _SEVERITY_ORDER.get(_field(text, "Severity"), 3)))
+
+
+def parse_ticket_export(path):
+    return _active_record(_ticket_num(path.name))[0]
+
+
+def _pair(raw):
+    num = _parse_id(raw)
+    p = _ticket_for(num)
+    v = _verif_for(num, p)
+    if not p or not v:
+        raise AuditError("missing record, run doctor")
+    return p, v, p.read_text(), v.read_text()
+
+
+def _check_graph(pending):
+    paths = set(_all_ticket_files()) | {p for p in pending if p.parent == TICKETS_DIR}
+    rows = [parse_ticket(p, pending.get(p)) for p in sorted(paths)]
+    errors = _dependency_issues(rows)
+    if errors:
+        raise AuditError("; ".join(errors))
+
+
+def _json_object(raw):
+    value = json.loads(raw)
+    if not isinstance(value, dict):
+        raise AuditError("expected JSON object")
+    return value
+
+
+def cmd_amend(args):
+    p, v, body, state = _pair(args.id)
+    if args.actor != "audit-discovery" or _field(state, "Verification Status") != "DRAFT":
+        raise AuditError("discovery may only amend DRAFT")
+    if args.ticket_hash != _hash_file(p):
+        raise AuditError("concurrent amendment")
+    patch = _json_object(args.patch)
+    headings = {
+        "description": "Description",
+        "expected": "Expected Behavior",
+        "actual": "Actual Behavior",
+        "recommendation": "Recommendation",
+        "suggested_verification": "Suggested Verification",
+        "evidence": "Evidence",
+    }
+    if "add_criteria" in patch:
+        additions = patch.pop("add_criteria")
+        if not isinstance(additions, list) or not isinstance(patch.setdefault("criteria", {}), dict):
+            raise AuditError("add_criteria must be an array of new criterion descriptions")
+    else:
+        additions = []
+    for key_name, value in patch.items():
+        if key_name == "criteria":
+            if not isinstance(value, dict):
+                raise AuditError("criteria must map AC IDs to text")
+            items = [
+                line
+                for _, _, line, active in _markdown_lines(_section_content(body, "## Acceptance Criteria"))
+                if active
+                and re.match(r"^\s*[-*+]\s+", line)
+                and not re.fullmatch(r"\s*[-*+]\s+\[ \]\s+<!--.*-->\s*", line)
+            ]
+            definitions = dict(_criterion_definitions(items))
+            for key, desc in value.items():
+                if (
+                    not re.fullmatch("AC[1-9][0-9]*", key)
+                    or not isinstance(desc, str)
+                    or len(desc.splitlines()) > 1
+                ):
+                    raise AuditError("invalid criterion amendment")
+                _safe_input(desc)
+                definitions[key] = desc
+            next_id = 1
+            for description in additions:
+                _safe_input(description)
+                if not description or len(description.splitlines()) != 1:
+                    raise AuditError("invalid new criterion")
+                while f"AC{next_id}" in definitions:
+                    next_id += 1
+                definitions[f"AC{next_id}"] = description
+            body = _replace_section(
+                body, "## Acceptance Criteria", "\n".join(f"- [ ] {k}: {x}" for k, x in definitions.items())
+            )
+        elif key_name in headings and isinstance(value, str):
+            _safe_input(value)
+            body = _replace_section(body, "## " + headings[key_name], value)
+        elif key_name in {"module", "lines"} and isinstance(value, str):
+            body = _fields(body, **{key_name: value})
+        else:
+            raise AuditError(f"invalid amendment key {key_name}")
+    ready, missing = _ticket_ready_for_open(body)
+    if args.open:
+        if not ready:
+            raise AuditError(", ".join(missing))
+        state = _append_history(
+            _fields(state, verification_status="OPEN"), "OPEN", "", args.actor, "Draft completed"
+        )
+    _write_documents({p: body, v: state})
+    _json_print(dict(parse_ticket_export(p), missing=missing))
+
+
+def cmd_resume(args):
+    p, v, _, state = _pair(args.id)
+    prior = _field(state, "Interrupted")
+    if args.expected_hash != _hash_file(v) or _field(state, "Verification Status") != "BLOCKED":
+        raise AuditError("expected the current blocked record")
+    if prior not in {"OPEN", "READY_FOR_VERIFICATION", "PARTIAL", "REGRESS", "FAIL"} or not _meaningful_content(
+        args.reason
+    ):
+        raise AuditError("need known interrupted stage and reason")
+    _safe_input(args.reason)
+    row, _ = _active_record(_parse_id(args.id))
+    if (
+        (row.get("dependency_holds") and not args.replan)
+        or row["diagnostic"]
+        or row["exclusion"] == "invalid graph"
+    ):
+        raise AuditError("reconcile changed dependencies or obligations first")
+    expected_role = "audit-verification" if prior == "READY_FOR_VERIFICATION" else "audit-resolution"
+    if args.actor != expected_role:
+        raise AuditError("resume as " + expected_role)
+    if (
+        prior == "READY_FOR_VERIFICATION"
+        and row["fix_target"] != _target(row["scope"], row["generated"])
+        and not args.replan
+    ):
+        raise AuditError("restore the interrupted candidate or explicitly reopen for a new cycle")
+    if args.replan:
+        state = _archive_verification(state, include_resolution=True)
+        state = _fields(
+            state,
+            resolution_id="",
+            fix_target="",
+            fix_commit="",
+            obligation_digest="",
+            relied_on="",
+            resolver="",
+            resolved_by="",
+            resolved_date="",
+        )
+        prior = "OPEN"
+    state = _fields(state, verification_status=prior, interrupted="")
+    state = _replace_section(state, "## Verdict", f"**{prior}**\n\n{args.reason}")
+    _validate_transition_requirements(prior, p, state)
+    _write_documents({v: _append_history(state, prior, "", args.actor, args.reason)})
+    _json_print(parse_ticket_export(p))
+
+
+def _retire(args):
+    if not all((args.source, args.target, args.mapping, args.reason)) or args.actor != "audit-verification":
+        raise AuditError("retirement requires --source --target --mapping --reason --as audit-verification")
+    src, dst = map(_canonical_ticket_id, (args.source, args.target))
+    p, v, body, state = _pair(src)
+    _, _, keep, other = _pair(dst)
+    mapping = _json_object(args.mapping)
+    if src == dst or not _meaningful_content(args.reason):
+        raise AuditError("select distinct tickets and justify the match")
+    _safe_input(args.reason)
+    if _field(body, "Duplicate Of") == dst and _field(state, "Verification Status") == "INVALID":
+        _json_print({"retained": dst, "replay": True})
+        return
+    if _field(other, "Verification Status") in {"DRAFT", "INVALID", "WONTFIX"} or _field(keep, "Decision") in {
+        "DUPLICATE",
+        "WONTFIX",
+    }:
+        raise AuditError("target cannot carry the obligation")
+    _validate_transition(_field(state, "Verification Status"), "INVALID")
+    old, new = _acceptance_criteria(body), _acceptance_criteria(keep)
+    if (
+        not old
+        or set(mapping) != set(old)
+        or any(not isinstance(mapping[k], str) or new.get(mapping[k]) != x for k, x in old.items())
+    ):
+        raise AuditError("retain distinct obligations, use a fix group")
+    _check_graph({})
+    _structural_check(body)
+    _structural_check(keep)
+    _structural_check(state, verification=True)
+    pending = {}
+    deps = {}
+    blocks = {}
+    ordering = {}
+    correctness = set()
+    for path in _all_ticket_files():
+        t = parse_ticket(path)
+        key = t["id"]
+        deps.setdefault(key, set())
+        blocks.setdefault(key, set())
+        for d in t["depends_on"]:
+            a, b = (dst if key == src else key), (dst if d == src else d)
+            if d in t["ordering"]:
+                ordering[a, b] = _json_object(t["ordering_reasons"] or "{}").get(
+                    d, "Previously selected ordering edge"
+                )
+            else:
+                correctness.add((a, b))
+            deps.setdefault(a, set()).add(b)
+            blocks.setdefault(b, set()).add(a)
+    for path in _all_ticket_files():
+        t = parse_ticket(path)
+        k = t["id"]
+        if deps[k] != set(t["depends_on"]) or blocks[k] != set(t["blocks"]):
+            pending[path] = _updated_dependency_text(deps[k], blocks[k], t["_text"])
+            reasons = {d: ordering[k, d] for d in deps[k] if (k, d) in ordering and (k, d) not in correctness}
+            pending[path] = _fields(
+                pending[path], ordering=_join_ids(reasons), ordering_reasons=json.dumps(reasons, sort_keys=True)
+            )
+    pending[p] = _fields(
+        pending.get(p, body), decision="DUPLICATE", duplicate_of=dst, criterion_map=json.dumps(mapping)
+    )
+    reason = f"Duplicate of {dst}. {args.reason}"
+    state = _replace_section(
+        _fields(state, verification_status="INVALID"), "## Verdict", "**INVALID**\n\n" + reason
+    )
+    _validate_transition_requirements("INVALID", p, state)
+    pending[v] = _append_history(state, "INVALID", "", args.actor, reason)
+    _check_graph(pending)
+    _write_documents(pending)
+    _json_print({"retained": dst, "retired": src, "changed": [_rel(x) for x in pending]})
+
+
+def cmd_intake(args):
+    """Allocate destination IDs before translating any edge, including forward references."""
+    entries = json.loads(args.findings)
+    if not isinstance(entries, list) or not entries or any(not isinstance(e, dict) for e in entries):
+        raise AuditError("expected a nonempty array of findings")
+    existing = {}
+    for row in load_records():
+        if row.get("origin"):
+            if row["origin"] in existing:
+                raise AuditError("ambiguous origin: " + row["origin"])
+            existing[row["origin"]] = row
+    mapping = {}
+    n = _next_ticket_number()
+    for e in entries:
+        key = e.get("origin")
+        if not isinstance(key, str) or not key.strip() or key in mapping:
+            raise AuditError("each observation needs a distinct origin")
+        if key in existing:
+            mapping[key] = existing[key]["id"]
+        else:
+            mapping[key] = f"{n:03d}"
+            n += 1
+    pending = {}
+    edges = []
+    for e in entries:
+        key = e["origin"]
+        sig = _digest(e)
+        if key in existing:
+            if _field(Path(existing[key]["path"]).read_text(), "Submission") != sig:
+                raise AuditError(f"origin conflict: {key}")
+            continue
+        title, category, severity = e.get("title"), e.get("category", "BUG"), e.get("severity")
+        classification = e.get("classification", "defect")
+        if (
+            not isinstance(title, str)
+            or not title.strip()
+            or category not in VALID_CATEGORIES
+            or severity not in VALID_SEVERITIES
+        ):
+            raise AuditError("invalid title/category/severity")
+        if classification not in {"defect", "risk", "improvement"}:
+            raise AuditError("invalid classification")
+        raw = {
+            k: e.get(k, "")
+            for k in ("description", "expected", "actual", "recommendation", "suggested_verification")
+        }
+        criteria, evidence = e.get("criteria", []), e.get("evidence", [])
+        if not isinstance(criteria, list) or not isinstance(evidence, list):
+            raise AuditError("criteria and evidence must be arrays")
+        module, lines = e.get("module", "?"), e.get("lines", "N/A")
+        if any(not isinstance(x, str) or "\n" in x or "\r" in x or "`" in x for x in (title, key, module, lines)):
+            raise AuditError("invalid metadata")
+        _safe_input(*raw.values(), *criteria, *evidence)
+        slug = _slugify(title)
+        tid = mapping[key]
+        body = _ticket_text(
+            title=title,
+            category=category,
+            severity=severity,
+            module=module,
+            lines=lines,
+            source=key,
+            depends_on=[],
+            blocks=[],
+            evidence=evidence,
+            criteria=criteria,
+            **raw,
+        )
+        body = _fields(
+            body,
+            format=2,
+            origin=key,
+            submission=sig,
+            classification=classification,
+            priority_source="auto",
+            inspected_target=e.get("inspected_target", ""),
+        )
+        # Retain foreign observations and verdicts as historical context only.
+        body += "\n## Imported observation\n\n" + json.dumps(e, ensure_ascii=True, sort_keys=True) + "\n"
+        ready, _ = _ticket_ready_for_open(body)
+        name = f"{tid}-{category}-{slug}.md"
+        pending[TICKETS_DIR / name] = body
+        pending[VERIF_DIR / name] = _verification_text(
+            int(tid), category, severity, slug, "OPEN" if ready else "DRAFT"
+        )
+        if not isinstance(e.get("depends_on", []), list) or not all(
+            isinstance(d, str) for d in e.get("depends_on", [])
+        ):
+            raise AuditError("depends_on must contain an array of origins")
+        for dep in e.get("depends_on", []):
+            if dep not in mapping and dep not in existing:
+                raise AuditError(f"unresolved origin: {dep}")
+            edges.append((tid, mapping[dep] if dep in mapping else existing[dep]["id"]))
+    paths = {f"{_ticket_num(p.name):03d}": p for p in [*_all_ticket_files(), *pending] if p.parent == TICKETS_DIR}
+    for tid, dep in edges:
+        for ref, label, incoming in ((tid, "Depends On", dep), (dep, "Blocks", tid)):
+            path = paths[ref]
+            content = pending[path] if path in pending else path.read_text()
+            ids = set(_split_ids(_field(content, label))) | {incoming}
+            pending[path] = _replace_field(content, label, _join_ids(ids))
+    _check_graph(pending)
+    if args.apply and pending:
+        _write_documents(pending)
+    _json_print({"mapping": mapping, "preview": not args.apply, "changes": [_rel(x) for x in pending]})
+
+
 def _infer_source() -> str:
     agent = os.environ.get("AGENT_NAME", "")
     return f"code review by {agent}" if agent else "code review"
@@ -1128,7 +1895,7 @@ def _ticket_text(
         f"**Effort:** ``\n"
         f"**Priority:** ``\n"
         f"**P-level:** ``\n"
-        f"**Decision:** `FIX`\n"
+        f"**Decision:** `PENDING`\n"
         f"**Phase:** ``\n"
         f"**Fix Group:** ``\n\n"
         f"## Description\n\n{desc}\n\n"
@@ -1145,6 +1912,7 @@ def _verification_text(num: int, category: str, severity: str, slug: str, status
     return (
         f"# Verification: {num:03d}-{category}-{slug}\n\n"
         f"**Original Ticket:** `audit/tickets/{num:03d}-{category}-{slug}.md`\n"
+        f"**Format:** `2`\n"
         f"**Original Category:** `{category}`\n"
         f"**Original Severity:** `{severity}`\n"
         f"**Verification Status:** `{status}`\n"
@@ -1164,18 +1932,6 @@ def _verification_text(num: int, category: str, severity: str, slug: str, status
         f"## Verdict\n\n"
         f"## Verification History\n\n"
     )
-
-
-def _write_stub_verification(vpath: Path, num: int, ticket_path: Path) -> None:
-    t = parse_ticket(ticket_path)
-    status = "DRAFT" if not _ticket_ready_for_open(t["_text"])[0] else "OPEN"
-    text = _verification_text(num, t["category"], t["severity"], t["slug"], status)
-    _write_documents({vpath: text})
-
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Commands
-# ──────────────────────────────────────────────────────────────────────────────
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -1208,6 +1964,8 @@ def cmd_create(args: argparse.Namespace) -> dict[str, Any]:
     for label, value in (("Title", args.title), ("Module", args.module), ("Lines", args.lines), ("Source", args.source or "")):
         if any(char in value for char in ("\n", "\r", "`")):
             raise AuditError(f"{label} must be a single-line value without backticks", 2)
+    if args.origin is not None and not args.origin.strip():
+        raise AuditError("origin must be nonempty")
     if not args.title.strip():
         raise AuditError("title must be nonempty", 2)
     slug = _slugify(args.title)
@@ -1231,9 +1989,46 @@ def cmd_create(args: argparse.Namespace) -> dict[str, Any]:
         criteria=args.acceptance_criterion or [],
         suggested_verification=args.suggested_verification,
     )
+    _safe_input(args.title, args.module, args.lines, args.source, args.origin, args.inspected_target)
+    _safe_input(
+        args.description,
+        args.expected,
+        args.actual,
+        args.recommendation,
+        args.suggested_verification,
+        *(args.evidence or []),
+        *(args.acceptance_criterion or []),
+    )
+    if args.classification == "risk" and args.decision == "FIX":
+        raise AuditError("review the risk before authorizing implementation")
+    ticket_body = _fields(
+        ticket_body,
+        format=2,
+        decision=args.decision,
+        classification=args.classification,
+        origin=args.origin or "",
+        inspected_target=args.inspected_target or "",
+        priority_source="auto",
+    )
+    signature = _digest(ticket_body)
+    if args.origin:
+        for record in load_records():
+            if record.get("origin") == args.origin:
+                if _field(Path(record["path"]).read_text(), "Submission") != signature:
+                    raise AuditError("origin conflict: " + args.origin)
+                result = dict(
+                    ok=True, replay=True, num=record["id"], status=record["status"], decision=record["decision"]
+                )
+                _json_print(result)
+                return result
+    ticket_body = _fields(ticket_body, submission=signature)
     ready, missing = _ticket_ready_for_open(ticket_body)
     if args.open and not ready:
         raise AuditError(f"--open requires evidence-ready content; missing: {', '.join(missing)}", 2)
+    if args.acceptance_criterion:
+        definitions = dict(_criterion_definitions(args.acceptance_criterion))
+        if ready and _acceptance_criteria(ticket_body) != definitions:
+            raise AuditError("criteria changed during rendering")
     status = "OPEN" if ready else "DRAFT"
 
     with _create_lock_cm():
@@ -1268,6 +2063,8 @@ def cmd_create(args: argparse.Namespace) -> dict[str, Any]:
     result = {
         "ok": True,
         "num": f"{next_num:03d}",
+        "decision": args.decision,
+        "replay": False,
         "status": status,
         "ticket": _rel(ticket_path),
         "verification": _rel(verif_path),
@@ -1319,11 +2116,29 @@ def cmd_list(args: argparse.Namespace) -> None:
 
 
 def cmd_summary(args: argparse.Namespace) -> None:
-    counts = Counter(r.get("status", "UNKNOWN") for r in load_records())
-    total = sum(counts.values())
+    rows = load_records(args.candidate)
+    counts = Counter(r["status"] for r in rows)
+    reasons = Counter(r["exclusion"] or "eligible" for r in rows)
+    total = len(rows)
     if args.json:
-        _json_print({"total": total, "counts": dict(sorted(counts.items()))})
+        _json_print(
+            {
+                "queues": {
+                    "resolution": [r["id"] for r in rows if r["eligible"]],
+                    "verification": [r["id"] for r in rows if r["exclusion"] == "awaiting verification"],
+                },
+                "coverage": "unknown",
+                "total": total,
+                "counts": dict(counts),
+                "reasons": dict(reasons),
+                "decisions": dict(Counter(r.get("decision", "unknown") for r in rows)),
+                "blocked": {
+                    r["id"]: r["exclusion"] for r in rows if r.get("dependency_holds") or r["status"] == "BLOCKED"
+                },
+            }
+        )
         return
+    print(dict(reasons))
     if total == 0:
         print("No tickets found.")
         return
@@ -1345,8 +2160,7 @@ def cmd_status(args: argparse.Namespace) -> None:
             results[f"{num:03d}"] = {"status": "NO FILE"}
             exit_failed = True
         else:
-            v = parse_verification(path)
-            results[f"{num:03d}"] = {"status": v["status"], "path": _rel(path)}
+            results[f"{num:03d}"] = {**_active_record(num)[0], "path": _rel(path)}
     if args.json:
         _json_print(results)
     else:
@@ -1354,12 +2168,25 @@ def cmd_status(args: argparse.Namespace) -> None:
             if "error" in data:
                 print(f"{tid}: {data['error']}")
             else:
-                print(f"{tid}: {data['status']:<22} {data.get('path', '')}")
+                print(
+                    f"{tid}: {data['status']:<22} {data.get('exclusion', '')} {data.get('resolution_id', '')} {data.get('path', '')}"
+                )
     if exit_failed:
         sys.exit(1)
 
 
 def cmd_show(args: argparse.Namespace) -> None:
+    if args.json:
+        rows = {r["num"]: r for r in load_records(args.candidate)}
+        items = []
+        for num in dict.fromkeys(map(_parse_id, args.id)):
+            if num not in rows:
+                raise AuditError(f"unknown ticket {num:03d}")
+            row = rows[num]
+            body, proof = (Path(row[key]).read_text() if row[key] else "" for key in ("path", "verification_path"))
+            items.append(dict(row, ticket_text=body, verification_text=proof))
+        _json_print(items)
+        return
     if not args.id:
         raise AuditError("Usage: audit show <ticket_id>...", 2)
     found_any = False
@@ -1414,6 +2241,7 @@ def _apply_transition_to_file(
     changed: Sequence[str] = (),
     criteria: Sequence[str] = (),
     reason: Optional[str] = None,
+    options: argparse.Namespace,
 ) -> ItemResult:
     tid = f"{num:03d}"
     current = ""
@@ -1427,23 +2255,34 @@ def _apply_transition_to_file(
         current = _field(text, "Verification Status").upper() or "UNVERIFIED"
         _require_actor(actor, target_status)
         _validate_transition(current, target_status)
-        new_resolution = target_status == "READY_FOR_VERIFICATION" and (
-            current != target_status or bool(fix_commit and fix_commit != _field(text, "Fix Commit"))
+        if not ticket_path:
+            raise AuditError("missing ticket")
+        _safe_input(verdict, reason, test, *changed, *criteria, *evidence)
+        if any(
+            x and ("\n" in x or "\r" in x)
+            for x in (options.reviewer, options.self_check, options.integration, options.scope)
+        ):
+            raise AuditError("identity and target metadata must use one line")
+        _structural_check(text, verification=True)
+        text, fix_commit, verified_commit = _prepare_attempt(
+            num,
+            text,
+            ticket_path.read_text(),
+            target_status,
+            current,
+            options,
+            fix_commit,
+            verified_commit,
+            evidence,
+            test,
+            verdict or reason,
+            criteria,
         )
-        if target_status == "READY_FOR_VERIFICATION":
-            _check_resolution_eligibility(num)
-        reopened = target_status == "OPEN" and current != "OPEN"
-        regressed = target_status == "REGRESS" and current == "PASS"
-        previous_revision = _field(text, "Verified Commit")
-        new_revision = target_status in VERIFICATION_STATUSES and bool(
-            verified_commit and verified_commit != previous_revision
-        )
-        if new_resolution or reopened or new_revision or regressed:
-            text = _archive_verification(text, include_resolution=new_resolution or reopened)
-        if reopened or new_resolution:
+        if target_status == "OPEN" and current != "OPEN":
+            text = _archive_verification(text, include_resolution=True)
+            text = _fields(text, resolution_id="", fix_target="", obligation_digest="", relied_on="", resolver="")
             for label in ("Fix Commit", "Resolved Date", "Resolved By"):
                 text = _replace_field(text, label, "")
-
         today = date.today().isoformat()
         new = _set_ticket_field(text, "Original Severity", "Verification Status", target_status)
         if target_status == "READY_FOR_VERIFICATION":
@@ -1490,15 +2329,42 @@ def _apply_transition_to_file(
         # The exact same persisted representation is checked by doctor.
         _validate_transition_requirements(target_status, ticket_path, new)
         commit_value = verified_commit or fix_commit or ""
-        new = _append_history(new, target_status, commit_value, actor, verdict or reason or "")
+        new = _append_history(
+            new,
+            "SELF_CHECKED" if options.self_check and target_status == "PASS" else target_status,
+            commit_value,
+            actor,
+            verdict or reason or "",
+        )
+        if target_status in {"PASS", "PARTIAL", "REGRESS", "FAIL", "READY_FOR_VERIFICATION"}:
+            expected = "Fix Target" if target_status == "READY_FOR_VERIFICATION" else "Verified Target"
+            if _target(_field(new, "Scope"), _field(new, "Generated")) != _field(new, expected):
+                raise AuditError("source changed during submission")
+        if target_status == "PASS" and options.self_check:
+            target_status = "READY_FOR_VERIFICATION"
+            new = _fields(new, verification_status=target_status, verified_by="audit-resolution")
+            new = _replace_section(new, "## Verdict", "**SELF_CHECKED**\n\n" + verdict)
+        _structural_check(new, verification=True)
         _write_documents({path: new})
-        return ItemResult(id=tid, ok=True, message=f"updated → {target_status}", path=_rel(path), status=target_status)
+        if options.self_check:
+            target_status = "SELF_CHECKED"
+        return ItemResult(
+            id=tid,
+            ok=True,
+            message=f"updated → {target_status}",
+            resolution_id=_field(new, "Resolution Id"),
+            target=_field(new, "Verified Target") or _field(new, "Fix Target"),
+            observation_id=_field(new, "Observation Id"),
+            path=_rel(path),
+            status=target_status,
+        )
     except (AuditError, OSError, UnicodeError) as exc:
         message = exc.message if isinstance(exc, AuditError) else str(exc)
         return ItemResult(id=tid, ok=False, path=_rel(path) if path else "", status=current, error=message)
 
 
 def _batch_transition(
+    options: argparse.Namespace,
     ids: Sequence[str],
     target_status: str,
     actor: str,
@@ -1516,9 +2382,13 @@ def _batch_transition(
     commit_message: Optional[str] = None,
 ) -> BatchResult:
     status = target_status.upper()
+    if options.self_check is not None and status != "PASS":
+        raise AuditError("self-check is only valid for completed verification")
     if status not in VALID_STATUSES:
         raise AuditError(f"invalid status '{target_status}'. Valid: {', '.join(sorted(VALID_STATUSES))}", 2)
     _require_actor(actor, status)
+    if status in {"PASS", "PARTIAL", "FAIL", "REGRESS"} and len({_parse_id(x) for x in ids}) != 1:
+        raise AuditError("one ticket per observation")
     if auto_commit:
         _ensure_clean_worktree(allow_dirty=allow_dirty)
 
@@ -1537,6 +2407,7 @@ def _batch_transition(
                 continue
             seen_ids.add(num)
             item = _apply_transition_to_file(
+                options=options,
                 num=num,
                 target_status=status,
                 actor=actor,
@@ -1555,6 +2426,8 @@ def _batch_transition(
                     changed_paths.append(ROOT / item.path)
             else:
                 result.failed.append(item)
+    if options.self_check and status == "PASS":
+        result.status = "SELF_CHECKED"
     result.ok = not result.failed
     if auto_commit and changed_paths and not result.failed:
         try:
@@ -1573,7 +2446,7 @@ def _render_batch_result(result: BatchResult, as_json: bool, verb: str) -> None:
         _json_print(result.to_json())
         return
     for item in result.updated:
-        print(f"{item.id}: {verb} → {item.status}  ({item.path})")
+        print(f"{item.id}: {verb} → {item.status}  ({item.path}) {item.resolution_id}")
     for item in result.failed:
         print(f"{item.id}: ERROR — {item.error}", file=sys.stderr)
     if result.commit_error:
@@ -1582,6 +2455,7 @@ def _render_batch_result(result: BatchResult, as_json: bool, verb: str) -> None:
 
 def cmd_update(args: argparse.Namespace) -> None:
     result = _batch_transition(
+        args,
         args.id,
         args.status,
         args.actor,
@@ -1600,13 +2474,22 @@ def cmd_update(args: argparse.Namespace) -> None:
 
 
 def cmd_open(args: argparse.Namespace) -> None:
-    result = _batch_transition(args.id, "OPEN", args.actor, verdict=args.verdict, auto_commit=args.git_commit, allow_dirty=args.allow_dirty)
+    result = _batch_transition(
+        args,
+        args.id,
+        "OPEN",
+        args.actor,
+        verdict=args.verdict,
+        auto_commit=args.git_commit,
+        allow_dirty=args.allow_dirty,
+    )
     _render_batch_result(result, args.json, "opened")
     sys.exit(result.exit_code())
 
 
 def cmd_resolve(args: argparse.Namespace) -> None:
     result = _batch_transition(
+        args,
         args.id,
         "READY_FOR_VERIFICATION",
         args.actor,
@@ -1628,6 +2511,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
     if status not in VERIFICATION_STATUSES:
         raise AuditError(f"'{args.status}' is not a verification status. Valid: {', '.join(sorted(VERIFICATION_STATUSES))}", 2)
     result = _batch_transition(
+        args,
         args.id,
         status,
         args.actor,
@@ -1646,19 +2530,19 @@ def cmd_verify(args: argparse.Namespace) -> None:
 
 
 def cmd_close(args: argparse.Namespace) -> None:
-    result = _batch_transition(args.id, "INVALID", args.actor, verdict=args.reason, reason=args.reason)
+    result = _batch_transition(args, args.id, "INVALID", args.actor, verdict=args.reason, reason=args.reason)
     _render_batch_result(result, False, "closed")
     sys.exit(result.exit_code())
 
 
 def cmd_wontfix(args: argparse.Namespace) -> None:
-    result = _batch_transition(args.id, "WONTFIX", args.actor, verdict=args.reason, reason=args.reason)
+    result = _batch_transition(args, args.id, "WONTFIX", args.actor, verdict=args.reason, reason=args.reason)
     _render_batch_result(result, False, "wontfix")
     sys.exit(result.exit_code())
 
 
 def cmd_reopen(args: argparse.Namespace) -> None:
-    result = _batch_transition(args.id, "OPEN", args.actor, verdict=args.reason or "Reopened")
+    result = _batch_transition(args, args.id, "OPEN", args.actor, verdict=args.reason or "Reopened")
     _render_batch_result(result, False, "reopened")
     sys.exit(result.exit_code())
 
@@ -1689,26 +2573,23 @@ def _dependency_issues(records: Sequence[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(issues))
 
 
-def _check_resolution_eligibility(num: int) -> None:
-    records = load_records()
-    issues = _dependency_issues(records)
-    if issues:
-        raise AuditError("invalid dependency state: " + "; ".join(issues), 1)
-    record = next((r for r in records if r.get("num") == num and r.get("path")), None)
-    if record is None:
-        raise AuditError(f"ticket {num:03d} not found", 1)
+def _check_resolution_eligibility(record, index):
+    num = record["num"]
+    if record.get("exclusion") == "invalid graph" or record["diagnostic"] == "invalid prerequisite record":
+        raise AuditError("invalid dependency state, run doctor")
     if record.get("decision") != "FIX":
-        raise AuditError(f"ticket {num:03d} Decision is {record.get('decision')!r}; triage it to FIX before resolving", 2)
-    states = {r["id"]: r.get("status", "") for r in records}
-    if _is_blocked(record, states):
+        raise AuditError(
+            f"ticket {num:03d} Decision is {record.get('decision')!r}; triage it to FIX before resolving", 2
+        )
+    if record["legacy_fix"]:
+        raise AuditError("explicitly triage legacy FIX before resolving")
+    if any(
+        not r["applicable"]
+        for r in index.values()
+        if r["id"] in record["depends_on"]
+        and not (r["id"] in record["ordering"] and r["id"] in json.loads(record["relied_on"] or "{}"))
+    ):
         raise AuditError(f"ticket {num:03d} has dependencies that have not reached PASS", 2)
-
-
-def _is_blocked(record: dict[str, Any], status_by_id: dict[str, str]) -> bool:
-    for dep in record.get("depends_on", []):
-        if status_by_id.get(dep) not in _PASS_LIKE:
-            return True
-    return False
 
 
 def _int_or_default(value: Any, default: int) -> int:
@@ -1750,11 +2631,10 @@ def _related_resolution_tickets(top: dict[str, Any], candidates: list[dict[str, 
 
 
 def cmd_next(args: argparse.Namespace) -> None:
-    records = load_records()
+    records = load_records(args.candidate)
     issues = _dependency_issues(records)
     if issues:
         raise AuditError("invalid dependency state: " + "; ".join(issues), 1)
-    status_by_id = {r["id"]: r.get("status", "") for r in records}
     if args.for_role == "resolution":
         allowed = {"OPEN", "PARTIAL", "FAIL", "REGRESS"}
     elif args.for_role == "verification":
@@ -1772,28 +2652,27 @@ def cmd_next(args: argparse.Namespace) -> None:
             continue
         if args.severity and str(r.get("severity", "")).lower() != args.severity.lower():
             continue
-        if args.for_role == "resolution":
-            if r.get("decision") not in TRIAGE_DECISIONS:
-                raise AuditError(f"ticket {r['id']} has invalid or missing Decision; run triage set", 1)
-            if r.get("decision") != "FIX":
-                continue
-        try:
-            _validate_transition_requirements(status, Path(r["path"]), Path(r["verification_path"]).read_text(encoding="utf-8"))
-        except AuditError as exc:
-            raise AuditError(
-                f"ticket {r['id']} ({Path(r['path']).name}): {exc.message}; run doctor",
-                exc.code,
-            ) from exc
-        blocked = _is_blocked(r, status_by_id)
-        if blocked and args.for_role == "resolution":
-            blocked_skipped += 1
+        if args.assignment and r["assignment"] != args.assignment:
             continue
+        if args.owner and r["owner"] != args.owner:
+            continue
+        if args.for_role == "resolution" and not r["eligible"]:
+            blocked_skipped += bool(r.get("dependency_holds"))
+            continue
+        if args.for_role == "verification" and r["exclusion"] != "awaiting verification":
+            if not (args.reassess and r["exclusion"] == "self_checked"):
+                continue
         candidates.append(r)
 
     if not candidates:
         payload = {
-            "ok": True, "for": args.for_role, "ticket": None, "queue_size": 0,
-            "blocked_skipped": blocked_skipped, "related_tickets": [],
+            "ok": True,
+            "for": args.for_role,
+            "ticket": None,
+            "queue_size": 0,
+            "blocked_skipped": blocked_skipped,
+            "related_tickets": [],
+            "excluded": {r["id"]: r["exclusion"] for r in records},
         }
         if getattr(args, "json", False):
             _json_print(payload)
@@ -1811,6 +2690,9 @@ def cmd_next(args: argparse.Namespace) -> None:
 
     candidates.sort(key=sort_key)
     top = candidates[0]
+    top["selection_reason"] = (
+        f"{top['priority_source']} {top['p_level']}, score {top['priority']}, {top['severity']}, ID order"
+    )
     related = _related_resolution_tickets(top, candidates) if args.for_role == "resolution" else []
     if getattr(args, "json", False):
         _json_print({
@@ -1822,6 +2704,7 @@ def cmd_next(args: argparse.Namespace) -> None:
             "related_tickets": related,
         })
         return
+    print(top["selection_reason"])
     print(
         f"{top['id']}  [{top.get('severity', '?')}] [{top.get('status', '?')}] "
         f"[{top.get('p_level', '') or 'P?'} score={top.get('priority', '') or '?'}] {top.get('title', '')}"
@@ -1933,6 +2816,8 @@ def _doctor_findings() -> tuple[list[str], list[str]]:
         if status == "DRAFT":
             warnings.append(f"DRAFT ticket {p.name} is excluded from resolution queue")
         elif ticket_path:
+            if status in {"PASS", "READY_FOR_VERIFICATION"} and not _field(v["_text"], "Format"):
+                continue  # Preserve the historical outcome, load_records reports non-applicability.
             try:
                 _validate_transition_requirements(status, ticket_path, v["_text"])
             except AuditError as exc:
@@ -1944,16 +2829,17 @@ def _doctor_findings() -> tuple[list[str], list[str]]:
         issues.append(exc.message)
         return list(dict.fromkeys(issues)), warnings
     issues.extend(_dependency_issues(records))
-    status_by_id = {r["id"]: r.get("status", "") for r in records}
     for record in records:
-        for dep in record.get("depends_on", []):
-            if status_by_id.get(dep) in {"FAIL", "BLOCKED", "WONTFIX", "INVALID"}:
-                warnings.append(f"Ticket {record['id']} waits for {dep} ({status_by_id[dep]}); only PASS unblocks it")
-
+        if record.get("diagnostic"):
+            warnings.append(record["id"] + ": " + record["diagnostic"])
+        if record.get("dependency_holds"):
+            warnings.append(record["id"] + ": " + record["exclusion"])
     return issues, warnings
 
 
 def cmd_doctor(args: argparse.Namespace) -> None:
+    if (args.restore or args.reassess) and (not args.fix or (args.restore and args.reassess)):
+        raise AuditError("choose one recovery action with --fix")
     if args.fix:
         fixed: list[str] = []
         with _create_lock_cm():
@@ -1971,11 +2857,34 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                     verification = _verif_for(num, ticket)
                 except AuditError:
                     continue  # Ambiguous records require explicit human repair, not another copy.
-                if verification is None:
-                    t = parse_ticket(path)
-                    state = "OPEN" if _ticket_ready_for_open(t["_text"])[0] else "DRAFT"
-                    pending[VERIF_DIR / path.name] = _verification_text(num, t["category"], t["severity"], t["slug"], state)
-                    fixed.append(f"created verification stub for {num:03d}")
+                if verification is None and args.restore:
+                    if not Path(args.restore).is_absolute():
+                        raise AuditError("use an absolute trusted snapshot root")
+                    source = Path(args.restore).resolve() / "audit"
+                    original = source / "tickets" / path.name
+                    proof = (source / "verification" / "details" / path.name).read_text()
+                    saved = _field(proof, "Obligation Digest")
+                    if (
+                        _field(proof, "Verification Status") not in VALID_STATUSES
+                        or _field(proof, "Original Ticket") != _rel(ticket)
+                        or original.read_bytes() != ticket.read_bytes()
+                        or (saved and saved != _obligation(ticket.read_text()))
+                    ):
+                        raise AuditError("snapshot does not match current ticket")
+                    _validate_transition_requirements(_field(proof, "Verification Status"), ticket, proof)
+                    pending[VERIF_DIR / path.name] = proof
+                    fixed.append(f"restored {num:03d}")
+                elif verification is None and args.reassess and num == _parse_id(args.reassess):
+                    t = parse_ticket(ticket)
+                    pending[VERIF_DIR / path.name] = _append_history(
+                        _verification_text(num, category, t["severity"], t["slug"], "DRAFT"),
+                        "DRAFT",
+                        "",
+                        "audit-discovery",
+                        "Lost verification, explicit reassessment",
+                    )
+                    pending[ticket] = _fields(t["_text"], decision="PENDING")
+                    fixed.append(f"reassessment for {num:03d}")
             for blocker, blocked in _one_sided_dependency_edges():
                 try:
                     left = _ticket_for(_parse_id(blocker))
@@ -1990,6 +2899,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
                 except AuditError:
                     continue
                 fixed.append(f"recorded both sides of dependency {blocker} blocks {blocked}")
+            _check_graph(pending)
             _write_documents(pending)
         for item in fixed:
             print(f"FIXED: {item}")
@@ -2012,7 +2922,7 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
 
 def cmd_export(args: argparse.Namespace) -> None:
-    items = load_records()
+    items = load_records(args.candidate)
     if args.json:
         _json_print(items)
         return
@@ -2046,9 +2956,11 @@ def _title_similarity(a: str, b: str) -> float:
 
 
 def cmd_dedupe(args: argparse.Namespace) -> None:
+    if args.apply:
+        return _retire(args)
     ticket_paths = list(_all_ticket_files())
     if len(ticket_paths) < 2:
-        print("Need at least 2 tickets to dedupe.")
+        _json_print({"candidates": []})
         return
     states = {record["id"]: record.get("status") for record in load_records()}
     tickets = []
@@ -2077,36 +2989,10 @@ def cmd_dedupe(args: argparse.Namespace) -> None:
                     "recommendation": f"merge into {target:03d}", "other": other, "target": target,
                 })
     if not candidates:
-        print("No duplicate candidates found.")
+        _json_print({"candidates": []})
         return
     candidates.sort(key=lambda c: -c["score"])
-    if args.apply:
-        if not args.actor:
-            raise AuditError("--as is required when --apply modifies ticket status", 2)
-        _require_actor(args.actor, "INVALID")
-        planned: dict[int, int] = {}
-        for candidate in sorted(candidates, key=lambda c: (c["other"], c["target"], -c["score"])):
-            duplicate, target = candidate["other"], candidate["target"]
-            if duplicate in planned or target in planned:
-                continue
-            if "INVALID" in ALLOWED_TRANSITIONS.get(states.get(f"{duplicate:03d}", ""), set()):
-                planned[duplicate] = target
-        for duplicate, target in planned.items():
-            result = _batch_transition(
-                [str(duplicate)], "INVALID", args.actor,
-                verdict=f"Duplicate of {target:03d}: same module and matching finding",
-            )
-            if result.failed:
-                _render_batch_result(result, False, "closed")
-                sys.exit(result.exit_code())
-        print(f"Marked {len(planned)} ticket(s) as INVALID (duplicate).")
-
-    else:
-        print("| Candidate | Similar To | Score | Reason | Recommendation |")
-        print("|---|---|---|---|---|")
-        for c in candidates:
-            print(f"| {c['a_num']:03d} | {c['b_num']:03d} | {c['score']:.2f} | {md_cell(c['reason'])} | {md_cell(c['recommendation'])} |")
-        print(f"\n{len(candidates)} candidate(s). Use --apply --as audit-verification to mark duplicates as INVALID.")
+    _json_print({"candidates": candidates})
 
 
 def cmd_baseline(args: argparse.Namespace) -> None:
@@ -2133,10 +3019,26 @@ def cmd_baseline(args: argparse.Namespace) -> None:
     # One field set drives both persisted snapshots and semantic comparison.
     # It includes every ticket field used by triage and resolution scheduling.
     semantic_defaults = {
-        "category": "?", "severity": "?", "title": "", "module": "",
-        "depends_on": [], "blocks": [],
-        "impact": "", "effort": "", "priority": "", "p_level": "",
-        "decision": "", "phase": "", "fix_group": "",
+        "category": "?",
+        "severity": "?",
+        "title": "",
+        "module": "",
+        "depends_on": [],
+        "blocks": [],
+        "impact": "",
+        "effort": "",
+        "priority": "",
+        "p_level": "",
+        "decision": "",
+        "phase": "",
+        "fix_group": "",
+        "ordering_reasons": "",
+        "assignment": "",
+        "owner": "",
+        "priority_source": "",
+        "ordering": [],
+        "classification": "",
+        "duplicate_of": "",
     }
 
     def snapshot() -> dict[str, dict[str, Any]]:
@@ -2223,12 +3125,17 @@ def cmd_triage_set(args: argparse.Namespace) -> None:
     path = _ticket_for(num)
     if not path:
         raise AuditError(f"ticket {num:03d} not found", 1)
-    if all(getattr(args, name) is None for name in ("impact", "effort", "p_level", "decision", "phase", "fix_group")):
+    if all(
+        getattr(args, name) is None
+        for name in ("assignment", "owner", "impact", "effort", "p_level", "decision", "phase", "fix_group")
+    ):
         raise AuditError("triage set requires at least one field to update", 2)
     if args.fix_group and args.fix_group.lower() != "none" and not FIX_GROUP_PATTERN.fullmatch(args.fix_group):
         raise AuditError("--fix-group must be an alphanumeric slug (letters, numbers, ., _, -) or 'none'", 2)
     with _create_lock_cm():
         text = path.read_text(encoding="utf-8", errors="replace")
+        manual = _field(text, "Priority Source") != "auto" and bool(_field(text, "P-level"))
+        level = _field(text, "P-level") if manual else ""
         if args.impact is not None:
             text = _set_ticket_field(text, "Blocks", "Impact", str(args.impact))
         if args.effort is not None:
@@ -2239,23 +3146,43 @@ def cmd_triage_set(args: argparse.Namespace) -> None:
             if 1 <= impact <= 5 and 1 <= effort <= 5:
                 priority = impact * (6 - effort)
                 text = _set_ticket_field(text, "Effort", "Priority", str(priority))
-                plevel = "P0" if priority >= 20 else "P1" if priority >= 12 else "P2" if priority >= 6 else "P3"
-                text = _set_ticket_field(text, "Priority", "P-level", plevel)
             else:
-                # An incomplete score has no computed Priority, but an explicitly
-                # selected P-level is still meaningful for scheduling.
                 text = _set_ticket_field(text, "Effort", "Priority", "")
-        if args.p_level:
-            text = _set_ticket_field(text, "Priority", "P-level", args.p_level)
+        if args.p_level is not None:
+            level = "" if args.p_level == "auto" else args.p_level
+        text = _fields(text, priority_source="manual" if level else "auto")
+        text = _set_ticket_field(text, "Priority", "P-level", level or _band(text))
         if args.decision:
-            text = _set_ticket_field(text, "P-level", "Decision", args.decision)
+            if args.decision == "DUPLICATE" or _field(text, "Duplicate Of"):
+                raise AuditError("use explicit duplicate retirement")
+            if args.decision == "FIX" and _field(text, "Classification") == "risk":
+                raise AuditError("confirm the risk as a defect before selecting FIX")
+            prior = _field(text, "Decision")
+            if prior not in {"PENDING", args.decision} and not args.reason:
+                raise AuditError("supply --reason to revise a decision")
+            _safe_input(args.reason)
+            text = _append_to_section(
+                text,
+                "## Decision History",
+                f"- {datetime.now().isoformat()}: {prior} → {args.decision} {args.reason or ''}",
+            )
+            text = _fields(text, format=2, decision=args.decision)
+        if args.reason:
+            text = _fields(text, decision_reason=args.reason)
+        if args.assignment is not None:
+            text = _fields(text, assignment=args.assignment)
+        if args.owner is not None:
+            old_owner = _field(text, "Owner")
+            if old_owner and old_owner != args.owner and not args.reason:
+                raise AuditError("owner changed, supply --reason to reassign")
+            text = _fields(text, owner=args.owner)
         if args.phase is not None:
             text = _set_ticket_field(text, "Decision", "Phase", args.phase)
         if args.fix_group is not None:
             group = "" if args.fix_group.lower() == "none" else args.fix_group
             text = _set_ticket_field(text, "Phase", "Fix Group", group)
         _write_documents({path: text})
-    print(f"{num:03d}: triage metadata updated ({_rel(path)})")
+    _json_print(parse_ticket_export(path))
 
 
 def _dependency_state(path: Path) -> tuple[set[str], set[str], str]:
@@ -2269,8 +3196,14 @@ def _updated_dependency_text(depends: set[str], blocks: set[str], content: str) 
 
 
 def _mutate_dependencies(
-    ticket_id: str, *, depends_on: Sequence[str], blocks: Sequence[str], remove: bool,
+    ticket_id: str,
+    *,
+    depends_on: Sequence[str],
+    blocks: Sequence[str],
+    remove: bool,
     pending: Optional[dict[Path, str]] = None,
+    kind="correctness",
+    reason=None,
 ) -> list[Path]:
     num = _parse_id(ticket_id)
     pending = dict(pending or {})
@@ -2314,6 +3247,22 @@ def _mutate_dependencies(
     updates = {**pending, **{
         path: _updated_dependency_text(*state[tid]) for tid, path in paths.items()
     }}
+    for tid, ids in [(source_id, dep_ids), *((b, {source_id}) for b in block_ids if b in paths)]:
+        path = paths[tid]
+        ordered = set(_split_ids(_field(updates[path], "Ordering"))) - ids
+        if not ids:
+            continue
+        reasons = _json_object(_field(updates[path], "Ordering Reasons") or "{}")
+        for dep in ids:
+            reasons.pop(dep, None)
+        if not remove and kind == "ordering":
+            if not _meaningful_content(reason or ""):
+                raise AuditError("ordering requires --reason explaining why continuing correctness is independent")
+            ordered |= ids
+            reasons.update(dict.fromkeys(ids, reason))
+        updates[path] = _fields(
+            updates[path], ordering=_join_ids(ordered), ordering_reasons=json.dumps(reasons, sort_keys=True)
+        )
     if not remove:
         prospective_paths = set(_all_ticket_files()) | {p for p in updates if p.parent == TICKETS_DIR}
         prospective = [parse_ticket(p, updates.get(p)) for p in sorted(prospective_paths)]
@@ -2328,8 +3277,15 @@ def cmd_deps_add(args: argparse.Namespace) -> None:
     if not args.depends_on and not args.blocks:
         raise AuditError("deps add requires --depends-on and/or --blocks", 2)
     with _create_lock_cm():
-        changed = _mutate_dependencies(args.id, depends_on=args.depends_on or [], blocks=args.blocks or [], remove=False)
-    print(f"{_parse_id(args.id):03d}: dependencies updated ({', '.join(_rel(p) for p in changed)})")
+        changed = _mutate_dependencies(
+            args.id,
+            depends_on=args.depends_on or [],
+            blocks=args.blocks or [],
+            remove=False,
+            kind=args.kind,
+            reason=args.reason,
+        )
+    _json_print({"updated": [_rel(p) for p in changed]})
 
 
 def cmd_deps_remove(args: argparse.Namespace) -> None:
@@ -2337,7 +3293,7 @@ def cmd_deps_remove(args: argparse.Namespace) -> None:
         raise AuditError("deps remove requires --depends-on and/or --blocks", 2)
     with _create_lock_cm():
         changed = _mutate_dependencies(args.id, depends_on=args.depends_on or [], blocks=args.blocks or [], remove=True)
-    print(f"{_parse_id(args.id):03d}: dependencies removed ({', '.join(_rel(p) for p in changed)})")
+    _json_print({"updated": [_rel(p) for p in changed]})
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -2382,6 +3338,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     show = sub.add_parser("show", help="Show ticket + verification")
     show.add_argument("id", nargs="+", help="Ticket ID(s)")
+    show.add_argument("--json", action="store_true")
 
     status = sub.add_parser("status", help="Show verification status")
     status.add_argument("id", nargs="+", help="Ticket ID(s)")
@@ -2415,7 +3372,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     resolve = sub.add_parser("resolve", help="Mark implementation complete and ready for independent verification")
     resolve.add_argument("id", nargs="+", help="Ticket ID(s)")
-    resolve.add_argument("--fix-commit", required=True, help="Implementation commit SHA")
+    resolve.add_argument("--fix-commit", help="Implementation commit SHA")
     resolve.add_argument("--evidence", action="append", required=True, help="Resolution evidence; repeatable")
     resolve.add_argument("--test", required=True, help="Test command/result")
     resolve.add_argument("--changed", action="append", help="Changed file; repeatable")
@@ -2474,8 +3431,8 @@ def build_parser() -> argparse.ArgumentParser:
     triage_set.add_argument("id")
     triage_set.add_argument("--impact", type=int, choices=range(1, 6))
     triage_set.add_argument("--effort", type=int, choices=range(1, 6))
-    triage_set.add_argument("--p-level", choices=["P0", "P1", "P2", "P3"])
-    triage_set.add_argument("--decision", choices=["FIX", "DEFER", "WONTFIX", "DUPLICATE"])
+    triage_set.add_argument("--p-level", choices=["P0", "P1", "P2", "P3", "auto"])
+    triage_set.add_argument("--decision", choices=sorted(TRIAGE_DECISIONS))
     triage_set.add_argument("--phase")
     triage_set.add_argument("--fix-group", help="Shared fix batch ID, or 'none' to clear")
 
@@ -2490,6 +3447,57 @@ def build_parser() -> argparse.ArgumentParser:
     deps_remove.add_argument("--depends-on", action="append")
     deps_remove.add_argument("--blocks", action="append")
 
+    for command in (update, resolve, verify, open_p, close, wontfix, reopen):
+        for name in (
+            "assignment",
+            "resolution-id",
+            "scope",
+            "fix-target",
+            "verified-target",
+            "integration",
+            "reviewer",
+            "self-check",
+        ):
+            command.add_argument("--" + name)
+    create.add_argument("--origin")
+    create.add_argument("--classification", choices=["defect", "risk", "improvement"], default="defect")
+    create.add_argument("--inspected-target")
+    create.add_argument("--decision", choices=["PENDING", "FIX", "DEFER"], default="PENDING")
+    next_p.add_argument("--assignment")
+    next_p.add_argument("--owner")
+    next_p.add_argument("--reassess", action="store_true")
+    for command in (summary, export, next_p, show):
+        command.add_argument("--candidate")
+    dedupe.add_argument("--source")
+    dedupe.add_argument("--target")
+    dedupe.add_argument("--mapping")
+    dedupe.add_argument("--reason")
+    triage_set.add_argument("--reason")
+    triage_set.add_argument("--owner")
+    triage_set.add_argument("--assignment")
+    deps_add.add_argument("--reason")
+    deps_add.add_argument("--kind", choices=["ordering", "correctness"], default="correctness")
+    doctor.add_argument("--reassess")
+    doctor.add_argument("--restore")
+    capture = sub.add_parser("target")
+    capture.add_argument("--scope", default=".")
+    for command in (capture, resolve, update):
+        command.add_argument("--generated", help="JSON array of exact generated outputs relative to scope")
+    amend = sub.add_parser("amend")
+    amend.add_argument("id")
+    amend.add_argument("--ticket-hash", required=True)
+    amend.add_argument("--patch", required=True)
+    amend.add_argument("--open", action="store_true")
+    amend.add_argument("--as", dest="actor", required=True)
+    resume = sub.add_parser("resume")
+    resume.add_argument("id")
+    resume.add_argument("--expected-hash", required=True)
+    resume.add_argument("--reason", required=True)
+    resume.add_argument("--replan", action="store_true")
+    resume.add_argument("--as", dest="actor", required=True, choices=["audit-resolution", "audit-verification"])
+    intake = sub.add_parser("intake")
+    intake.add_argument("--findings", required=True)
+    intake.add_argument("--apply", action="store_true")
     return parser
 
 
@@ -2501,7 +3509,26 @@ def main() -> None:
     read_only |= args.command == "baseline" and args.action == "compare"
     read_only |= args.command == "dedupe" and not args.apply
     try:
+        if args.command == "target":
+            _json_print(
+                {
+                    "target": _target(args.scope, args.generated),
+                    "scope": args.scope,
+                    "generated": _generated_paths(args.generated),
+                }
+            )
+            return
+        if args.command not in {"init", "doctor", "create", None} and not (
+            TICKETS_DIR.is_dir() and VERIF_DIR.is_dir()
+        ):
+            if getattr(args, "json", False):
+                _json_print({"ok": False, "error": "uninitialized", "root": str(ROOT)})
+                sys.exit(1)
+            raise AuditError("uninitialized audit workspace")
+        read_only |= args.command == "intake" and not args.apply
         with _create_lock_cm(read_only=read_only):
+            if args.command in {"amend", "intake", "resume"}:
+                return {"amend": cmd_amend, "resume": cmd_resume, "intake": cmd_intake}[args.command](args)
             if args.command == "init":
                 cmd_init(args)
             elif args.command == "create":
@@ -2548,9 +3575,11 @@ def main() -> None:
                 parser.print_help()
                 sys.exit(1)
     except AuditError as exc:
+        if getattr(args, "json", False):
+            _json_print({"ok": False, "error": exc.message})
         print(f"Error: {exc.message}", file=sys.stderr)
         sys.exit(exc.code)
-    except (OSError, UnicodeError) as exc:
+    except (OSError, ValueError, TypeError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)
 

@@ -9,6 +9,17 @@ Reference schema only. Create/update verification records through the CLI; never
 **Original Category:** `BUG`
 **Original Severity:** `critical`
 **Verification Status:** `READY_FOR_VERIFICATION`
+**Format:** `2`
+**Resolution Id:** {current cycle}
+**Resolver:** {implementer identity}
+**Scope:** {project-relative directory}
+**Fix Target:** {source fingerprint}
+**Obligation Digest:** {accepted criteria and context}
+**Relied On:** {prerequisite observation fingerprints}
+**Observation Id:** {fresh result identity}
+**Reviewer:** {reviewer identity}
+**Review Mode:** {independent or self}
+**Verified Target:** {checked fingerprint}
 **Resolved Date:** {YYYY-MM-DD or empty}
 **Resolved By:** `audit-resolution` or empty
 **Verified Date:** {YYYY-MM-DD or empty until independently verified}
@@ -73,13 +84,12 @@ Reference schema only. Create/update verification records through the CLI; never
 
 PASS requires the latest result for every acceptance criterion to be `pass` in
 the current cycle and checked revision. Previous cycles and revisions are retained
-under `## Verification History`; their evidence does not satisfy PASS. Reuse
-partial results only on the same recorded Verified Commit.
+under `## Verification History`. Supply all results together on each PASS attempt.
 
 ```bash
 python3 "/path/to/audit-workflow/scripts/audit.py" --root "/path/to/project" verify 001 \
-  --status PASS \
-  --verified-commit def456 \
+  --status PASS --resolution-id "$CYCLE" --reviewer "$REVIEWER_ID" \
+  --verified-commit HEAD \
   --criterion "AC1: pass - pytest tests/test_x.py::test_case" \
   --criterion "AC2: pass - manual reproducer no longer fails" \
   --evidence "Reproducer no longer fails" \
