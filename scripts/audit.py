@@ -1721,9 +1721,14 @@ def _retire(args):
     for path in _all_ticket_files():
         t = parse_ticket(path)
         k = t["id"]
-        if deps[k] != set(t["depends_on"]) or blocks[k] != set(t["blocks"]):
+        # A merged correctness edge overrides an ordering exemption even when the IDs are unchanged.
+        reasons = {d: ordering[k, d] for d in deps[k] if (k, d) in ordering and (k, d) not in correctness}
+        if (
+            deps[k] != set(t["depends_on"])
+            or blocks[k] != set(t["blocks"])
+            or set(reasons) != set(t["ordering"])
+        ):
             pending[path] = _updated_dependency_text(deps[k], blocks[k], t["_text"])
-            reasons = {d: ordering[k, d] for d in deps[k] if (k, d) in ordering and (k, d) not in correctness}
             pending[path] = _fields(
                 pending[path], ordering=_join_ids(reasons), ordering_reasons=json.dumps(reasons, sort_keys=True)
             )
