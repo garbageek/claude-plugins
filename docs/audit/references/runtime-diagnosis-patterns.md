@@ -131,3 +131,9 @@ The patterns are ordered by diagnostic frequency in typical LLM agent systems, n
 - A lock error means another local command owns the workspace or locking failed. Do not bypass it. Retry after the competing command finishes.
 - `commit_error` means audit records were written but the opted-in Git commit failed. Inspect Git state instead of re-running resolution and creating another evidence cycle.
 - MCP tool arguments must match the advertised schema. Use boolean `false`, not the string `"false"`. An empty Phase is `phase: ""`; malformed JSON has a protocol error response and does not terminate the server.
+
+## Stale audit results
+
+Compare source identity, resolution ID, obligation digest, decision, mode and dependency observations.
+Check the execution environment before attributing inconsistent observations to the implementation.
+An earlier PASS is historical evidence. Inspect the actual candidate before relying on it.

@@ -48,3 +48,7 @@ Diagnosis remains read-only unless runtime actions are authorized. Do not restar
 Resolution records changed files/revision, proposed checks, actual observations, and unresolved activation needs using the existing CLI/MCP resolution fields. Verification independently re-reads the original ticket and relevant current state, maps each acceptance criterion to evidence, and uses the runtime's supported statuses. Use PARTIAL/FAIL/BLOCKED as supported by the contract when the evidence does not justify PASS; do not invent a new lifecycle.
 
 Use canonical export for reporting. Never introduce private CLI bootstrapping or a Markdown fallback parser that reinterprets lifecycle state.
+
+Bind every observation to the active cycle, obligation digest and actual checked candidate.
+Report independent review and disclosed self-check separately. Only fresh, complete independent
+results can satisfy a PASS dependency. Missing inputs block verification without asserting a defect.

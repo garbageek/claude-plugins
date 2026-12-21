@@ -37,16 +37,19 @@ Normal handoff commands:
 
 ```bash
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" open 042 --as audit-discovery
+python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" triage set 042 --decision FIX --reason "Confirmed in the selected scope"
 
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" resolve 042 \
-  --fix-commit abc123 \
+  --fix-commit HEAD --reviewer "$IMPLEMENTER_ID" \
   --evidence "Implementation evidence" \
   --test "Verification command/result" \
-  --as audit-resolution
+  --as audit-resolution --json
+
+# Use resolution_id from updated for ticket 042 as CYCLE.
 
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" verify 042 \
-  --status PASS \
-  --verified-commit def456 \
+  --status PASS --resolution-id "$CYCLE" --reviewer "$REVIEWER_ID" \
+  --verified-commit HEAD \
   --criterion "AC1: pass - evidence" \
   --evidence "Independent verification evidence" \
   --test "Verification command/result" \
@@ -96,7 +99,7 @@ Dependency semantics are defined once in `CONTRACT.md`.
 
 `audit_doctor` or CLI `doctor` diagnoses workflow consistency.
 
-`audit_doctor(fix=true)` or CLI `doctor --fix` may create missing workflow directories, onboarding files, or verification stubs. After applying fixes, the command surface must re-check the current state before reporting the final issue count. It must not print stale pre-fix issues as the final result.
+`audit_doctor(fix=true)` or CLI `doctor --fix` may create missing workflow directories or onboarding files. After applying fixes, the command surface must re-check the current state before reporting the final issue count. It must not print stale pre-fix issues as the final result.
 
 MCP `audit_doctor` must return a JSON object with structured fields, even when the underlying CLI emits human text.
 

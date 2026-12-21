@@ -150,12 +150,12 @@ A transition must satisfy both the current-state transition table and actor owne
 |---------|------------------------|
 | `DRAFT` | `OPEN`, `INVALID` |
 | `OPEN` | `READY_FOR_VERIFICATION`, `BLOCKED`, `WONTFIX`, `INVALID` |
-| `READY_FOR_VERIFICATION` | `PASS`, `PARTIAL`, `FAIL`, `REGRESS`, `BLOCKED`, `WONTFIX`, `INVALID` |
+| `READY_FOR_VERIFICATION` | `PASS`, `PARTIAL`, `FAIL`, `BLOCKED`, `WONTFIX`, `INVALID` |
 | `PARTIAL` | `READY_FOR_VERIFICATION`, `PASS`, `FAIL`, `BLOCKED`, `WONTFIX`, `INVALID` |
 | `FAIL` | `READY_FOR_VERIFICATION`, `WONTFIX`, `INVALID`, `BLOCKED` |
 | `REGRESS` | `READY_FOR_VERIFICATION`, `PASS`, `PARTIAL`, `FAIL`, `BLOCKED`, `WONTFIX`, `INVALID` |
-| `BLOCKED` | `OPEN`, `READY_FOR_VERIFICATION`, `PASS`, `PARTIAL`, `FAIL`, `WONTFIX`, `INVALID` |
-| `PASS` | `REGRESS` |
+| `BLOCKED` | Explicit resume of interrupted stage, `WONTFIX`, `INVALID` |
+| `PASS` | `REGRESS`, new resolution for stale proof |
 | `WONTFIX` | `OPEN` |
 | `INVALID` | `OPEN` |
 
@@ -178,69 +178,48 @@ Incomplete tickets stay `DRAFT` and are excluded from `audit_next(for_role="reso
 
 Placeholder content includes HTML comments, `TODO`, empty list/checklist items, and brace placeholders such as `{description}` or `{path/to/file.py}`. Acceptance criteria have unique AC IDs; the creator preserves explicit IDs and allocates unused IDs for unnumbered criteria. Duplicate IDs are rejected, not overwritten.
 
-### `OPEN → READY_FOR_VERIFICATION`
+Every declared ID needs a meaningful definition. Duplicate active headings and repeated
+metadata keys are ambiguous. Quote embedded headings or use a closed code fence.
+Changing an obligation invalidates its proof even when its AC number stays the same.
 
-Resolution requires:
+### Registering a candidate
 
-- `--fix-commit`
-- `--evidence`
-- `--test`
-- actor `audit-resolution`
+The CLI command `target` returns a content fingerprint. Capture it before and after checking.
+Use the same project-relative --scope throughout. It includes paths, file content,
+executable bits and symlink targets including untracked files, excluding .git and
+the root audit store. Use an isolated unpacked archive to identify its actual inputs.
+Record the original artifact identity in the evidence. Keep generated output outside scope. If that is impractical, pass the same
+`--generated '["build/cache","report.tmp"]'` on target and resolve. These exact paths
+are relative to scope. Use a content target when the checkout is dirty. Verification
+inherits the registered exclusions. Include all shipped inputs, even if untracked.
 
-Use:
+Resolve only the commissioned FIX set. Supply --fix-commit HEAD in a clean checkout
+or --fix-target with the observed fingerprint, --reviewer with the implementer identity,
+--evidence and --test. Each successful resolution issues a fresh resolution_id.
+Replacing an existing cycle requires its current --resolution-id. Read it via export,
+next or show. Re-read each item after a partial write. History cannot satisfy active gates.
 
-```bash
-python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" resolve 042 \
-  --fix-commit abc123 \
-  --evidence "Corrected null-input branch in src/parser.py" \
-  --test "Manual null-input reproducer: expected result" \
-  --changed src/parser.py \
-  --as audit-resolution
-```
+### Checking a candidate
 
-### `READY_FOR_VERIFICATION → PASS`
+Submit one ticket per verification attempt with --resolution-id, --reviewer, --verified-commit
+or --verified-target, fresh --test, --evidence, --verdict and a --criterion per checked ID
+such as `AC1: pass - empty list returned`. PASS needs the complete set in one attempt.
+The resolver and independent reviewer use distinct identities. Checkouts must match
+the identified commit. For a descendant, prove ancestry and supply --integration with
+an observation on that integrated revision. Register unrelated candidates separately.
+The caller checks the actual delivered artifact and cross-component behavior.
 
-`PASS` requires:
+Where independence is not required and no independent reviewer is available, the
+implementer may disclose a successful self-check with --self-check and a reason.
+The disposition is SELF_CHECKED on a READY record, excluded from normal work.
+It never supplies independent PASS. Use next --for verification --reassess for follow-up.
 
-- actor `audit-verification`
-- `--verified-commit`
-- verdict text
-- non-placeholder `## Evidence` and `## Test Verification` in the active record
-- passing result for every acceptance criterion (`AC1`, `AC2`, ...)
-
-Only the latest explicit result for each criterion in the active verification
-sections counts. A later `fail`, `partial`, `blocked`, or `regress` supersedes an
-earlier `pass`. If active Criteria Results and Verification Checklist disagree,
-PASS is blocked until an explicit criterion result resolves the conflict. The CLI
-retains superseded checklist lines in Criteria Results before appending that result. Each `--criterion` is one line; repeat the option for additional results. Result-like text inside fenced examples or comments is not an active criterion. The transition gate and `doctor` validate the same prepared record rather than treating CLI arguments as proof by themselves.
-
-A new resolution cycle, reopening to `OPEN`, or changing `Verified Commit`
-archives the previous criteria, checklist, verification evidence, test record,
-verdict, and verifier metadata under `## Verification History`. Archived proof
-does not satisfy current gates. A new resolution cycle also archives resolution
-evidence and current state; supply fresh resolution evidence and a test record.
-Reopening clears resolution metadata. Moving from PASS to REGRESS archives the
-previously passing proof; a subsequent PASS needs fresh verification evidence.
-Refreshing READY on the same Fix Commit
-keeps the active proof. Partial checks on the same Verified Commit can accumulate;
-checks without a recorded revision cannot be carried to a newly supplied revision.
-The runtime validates the prepared record before writing it, so a rejected
-transition leaves the verification file unchanged.
-
-Use:
-
-```bash
-python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" verify 042 \
-  --status PASS \
-  --verified-commit def456 \
-  --criterion "AC1: pass - pytest tests/test_parser.py::test_null_input" \
-  --evidence "Manual reproducer no longer fails" \
-  --test "pytest tests/test_parser.py: pass" \
-  --verdict "Fixed and covered" \
-  --as audit-verification
-```
-
----
+FAIL and REGRESS need a failing observation. REGRESS starts from a previous independent PASS. PARTIAL needs both proven and outstanding
+behavior. BLOCKED records a specific obstacle and the previous stage. Resume with
+--expected-hash from verification_hash, --reason and the responsible --as role.
+Use --replan for a changed implementation requiring an explicit return to OPEN.
+A blocked item cannot skip resolution. If the work was invalid or withdrawn use
+the appropriate reasoned disposition. Never count unavailable checks as product failures.
 
 ## 6. Canonical Verification File Schema
 
@@ -251,6 +230,15 @@ python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" ve
 **Original Category:** `CATEGORY`
 **Original Severity:** `critical|high|medium|low`
 **Verification Status:** `DRAFT|OPEN|READY_FOR_VERIFICATION|PASS|PARTIAL|FAIL|REGRESS|BLOCKED|WONTFIX|INVALID`
+**Format:** `2`
+**Resolution Id:** {opaque cycle}
+**Obligation Digest:** {criteria and expected behavior}
+**Scope:** {relative directory}
+**Fix Target:** {content fingerprint}
+**Verified Target:** {checked content fingerprint}
+**Relied On:** {dependency observations}
+**Reviewer:** {identity}
+**Review Mode:** {self or independent}
 **Resolved Date:** `YYYY-MM-DD` or empty until resolved
 **Resolved By:** `audit-resolution` or empty until resolved
 **Verified Date:** `YYYY-MM-DD` or empty until independently verified
@@ -311,33 +299,44 @@ Tickets also carry machine-readable fields:
 **Effort:** `1-5`
 **Priority:** `1-25`
 **P-level:** `P0|P1|P2|P3`
-**Decision:** `FIX|DEFER|WONTFIX|DUPLICATE`
+**Decision:** `PENDING|FIX|DEFER|WONTFIX|DUPLICATE`
 **Phase:** `critical-path|quick-wins|feature-parity|backlog|...`
 **Fix Group:** `optional-shared-edit-slug`
 ```
 
-The ticket header is the only active triage state. New tickets start with
-`Decision: FIX`, not a new lifecycle status. Use `triage set` to change the
-decision, priority, phase, or optional `Fix Group`; use `deps add/remove` to
-change dependencies. `triage-*.md`, roadmaps and dependency diagrams are
-read-only projections of exported state. Editing those files never changes
-`next`, `export`, or `doctor`.
+The ticket header owns triage. New decisions start PENDING unless explicitly selected.
+OPEN is evidence readiness. A legacy FIX needs explicit confirmation. Select a proven
+defect or adopted improvement. A risk requires a confirmed successor. Record reasons for
+changed decisions. Use --p-level auto to clear a manual override. Automatic urgency
+uses impact 5/4/3/1–2 for P0/P1/P2/P3 or severity when absent. Score is
+impact × (6 − effort) within a band. Severity and ID break ties. Phase is descriptive.
+Next is a recommendation, never a reservation. Use triage set --owner and --assignment for
+explicit assignments. Filter next with those fields. Resolve must match the assigned
+owner via --reviewer and the current assignment via --assignment. Related tickets are eligible suggestions,
+not authorization. Earlier projections are never scheduling inputs.
 
-Updating either Impact or Effort recalculates Priority and P-level when both
-ratings are present. With only one rating, Priority remains empty and a manually
-assigned P-level is preserved. Explicit `--p-level` overrides the calculated level.
-Missing ticket header fields are inserted by `triage set` and `deps add/remove`.
-`doctor` detects missing/invalid decisions and inconsistent priority scores.
-The resolution queue includes only `Decision: FIX` tickets with satisfied
-dependencies. The same eligibility check applies to explicitly requested resolution, not only queue selection. `BLOCKED` records are excluded until explicitly resumed after the blocker is removed. Verification can finish ready tickets regardless of Decision.
+### Collection and revisions
 
-`next --for resolution` returns the highest-priority ready FIX ticket plus
-`related_tickets` for other ready FIX tickets with the same `Fix Group`, or the
-same source file and compatible phase. These are suggestions for a shared edit
-session, not an instruction to resolve extra tickets automatically. Dependencies
-and explicit DEFER/WONTFIX/DUPLICATE decisions always take precedence.
+Use --origin for an immutable submission ID and --inspected-target for provenance.
+Use --classification defect, risk or improvement independently of category.
+Repeated identical submissions return the existing ID. Changed payloads require reconciliation.
+Use `amend ID --ticket-hash HASH --patch JSON --as audit-discovery` on a draft.
+The object may contain description, expected, actual, recommendation, evidence,
+suggested_verification, lines, module and criteria (an AC ID to string object).
+Use add_criteria with an array of new descriptions to allocate unused IDs. Omitted values are preserved. Add --open to validate and promote in one operation.
+Changed accepted obligations require a linked successor and a new verification.
 
----
+Use `intake --findings JSON` to preview a nonempty array from independent roots,
+then --apply to import under one lock. Each object requires origin, title and severity.
+Optional fields include category, module, lines, classification, inspected_target,
+description, expected, actual, recommendation, suggested_verification, evidence and
+criteria (arrays of strings), and depends_on (origin strings). Include source revision,
+configuration, uncertainty and reviewer in the observation. Foreign verdicts remain historical.
+Never copy independently numbered trees into a shared root.
+
+Similarity is advisory. Retirement requires `dedupe --apply --source 2 --target 1 --mapping '{"AC1":"AC2"}' --reason "same observed obligation" --as audit-verification`.
+Every retired definition needs an equivalent retained one. Conflicting obligations stay separate.
+References are redirected only after graph validation.
 
 ## 8. Dependency Semantics
 
@@ -355,7 +354,12 @@ Equivalent ticket field:
 **Depends On:** `003`
 ```
 
-`deps add` and creation with dependencies validate the prospective graph before writing any ticket. Missing targets, self-links and cycles are errors. `doctor` also reports one-sided edges; waiting on a `FAIL`, `BLOCKED`, `WONTFIX` or `INVALID` prerequisite is a warning, not structural corruption. Only `PASS` unblocks a dependent ticket. Remove an obsolete/dangling edge with `deps remove`; removal does not require recreating a missing target.
+`deps add` and creation with dependencies validate the prospective graph before writing any ticket. Missing targets, self-links and cycles are errors. `doctor` also reports one-sided edges; waiting on a `FAIL`, `BLOCKED`, `WONTFIX` or `INVALID` prerequisite is a warning, not structural corruption. Only current independent PASS releases a correctness prerequisite.
+A changed or regressed prerequisite holds downstream use until reassessment.
+Each recorded observation has a separate ID. Rechecking the same prerequisite on the same
+revision does not automatically release a dependent built against a different observation.
+Use `deps add --kind ordering --reason "independent after initial setup"` only for a completed sequencing requirement that
+does not require continuing validity. The default kind is correctness. Remove an obsolete/dangling edge with `deps remove`; removal does not require recreating a missing target.
 
 The edge is recorded on both tickets: `Blocks` on the blocker and `Depends On` on the blocked ticket. `audit_doctor` reports one-sided edges as inconsistent state, and `audit_doctor(fix=true)` synchronizes ticket headers. No dependency report is consulted for scheduling.
 
@@ -377,11 +381,19 @@ The edge is recorded on both tickets: `Blocks` on the blocker and `Depends On` o
 
 `audit_doctor` (or CLI `doctor`) reports the current audit workflow health.
 
-`audit_doctor(fix=true)` (or CLI `doctor --fix`) may create missing directories, onboarding files, or verification stubs, and may write the missing side of one-sided dependency edges. After applying any fix, the user-visible final result must be based on a fresh re-check, not on the pre-fix issue list.
+`audit_doctor(fix=true)` (or CLI `doctor --fix`) may create missing directories or onboarding files, and may write the missing side of one-sided dependency edges. After applying any fix, the user-visible final result must be based on a fresh re-check, not on the pre-fix issue list.
 
 A command may report both the fix attempt and the re-check, but the final issue count must represent the post-fix state. A failed fix remains a failed operation even if a re-check succeeds. Duplicate IDs or mismatched filenames require explicit repair; `doctor --fix` does not guess which record is authoritative.
 
 ---
+
+Missing records stay out of execution. Use doctor --fix --restore with an absolute
+trusted snapshot project root after confirming provenance and matching identity.
+If evidence is lost, doctor --fix --reassess ID creates a PENDING draft for reassessment.
+Preserve existing history and unknown fields. Before upgrading writers, retain a restorable
+project snapshot including untracked records. Check IDs, criteria, edges and current proof.
+Stop old writers, including MCP servers. On rollback preserve newer evidence first and
+restore compatible binaries and data together. A baseline contains hashes, not record bodies.
 
 ## 11. Machine-Readable Output
 
@@ -412,3 +424,10 @@ python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" ex
 Reports and baselines derive from this model rather than re-parsing different subsets independently. Baseline snapshots and semantic comparisons share the same triage fields, including Impact, Effort, Decision, Phase and Fix Group. Named snapshots are not overwritten; comparison selects the latest stored creation time when no tag is supplied. Comparison never initializes an absent workspace.
 
 [Runtime diagnosis patterns](references/runtime-diagnosis-patterns.md) is a maintained operational reference and must be updated when runtime diagnosis behavior changes.
+
+Read exclusion, dependency_holds and diagnostic alongside the recorded status.
+Supply --candidate on summary, show --json, next and export to compare target applicability.
+Absent stores are distinct from empty queues. Compare product revisions separately
+from ticket baselines. MCP tools use the audit_ prefix and snake_case options.
+JSON patch, mapping and findings inputs are strings containing JSON. Supply the absolute
+project root even on manual server launches. The same validation applies through update.

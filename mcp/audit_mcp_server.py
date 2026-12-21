@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import subprocess
 import sys
@@ -24,25 +23,6 @@ def plugin_root() -> Path:
     return Path(__file__).resolve().parents[1]
 
 
-def project_dir(payload: dict | None = None) -> Path:
-    payload = payload or {}
-    for key in ("AUDIT_PROJECT_DIR", "CLAUDE_PROJECT_DIR"):
-        value = os.environ.get(key)
-        if value:
-            return Path(value).expanduser().resolve()
-    value = next((payload[k] for k in ("cwd", "project_dir", "projectDir")
-                  if isinstance(payload.get(k), str) and payload[k]), None)
-    current = Path(value).expanduser().resolve() if value else Path.cwd().resolve()
-    for candidate in (current, *current.parents):
-        if (candidate / "audit").is_dir() or (candidate / ".git").exists():
-            return candidate
-    return current
-
-
-def requires_explicit_root() -> bool:
-    return os.environ.get("AUDIT_REQUIRE_EXPLICIT_ROOT") == "1"
-
-
 def server_version() -> str:
     # Package manifests own the release version; do not maintain another literal.
     return json.loads((plugin_root() / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
@@ -51,12 +31,9 @@ def server_version() -> str:
 def default_root(args: dict[str, Any] | None = None) -> Path:
     args = args or {}
     value = args.get("root")
-    if requires_explicit_root():
-        if not isinstance(value, str) or not value.strip() or not Path(value).expanduser().is_absolute():
-            raise ValueError("root must be the absolute path to the intended project, not the installed plugin directory")
-    elif value is not None and (not isinstance(value, str) or not value.strip()):
-        raise ValueError("root must be a nonempty project path")
-    root = Path(value).expanduser().resolve() if value else project_dir()
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise ValueError("root must be the absolute project directory")
+    root = Path(value).resolve()
     if not root.is_dir():
         raise ValueError(f"Project root is not an existing directory: {root}")
     installed = plugin_root().resolve()
@@ -169,6 +146,8 @@ def run_doctor(args: dict[str, Any], *, fix: bool = False) -> dict[str, Any]:
     if fix:
         cmd.append("--fix")
 
+    for name in ("restore", "reassess"):
+        optional_arg(cmd, "--" + name, args.get(name))
     first = run_audit(args, *cmd, json_mode=False)
     first_parsed = parse_doctor_output(first.get("stdout"), str(first.get("stderr") or ""))
 
@@ -219,6 +198,20 @@ def repeated_arg(out: list[str], flag: str, values: Any) -> None:
         out.append(f"{flag}={value}")
 
 
+EXTRA_FIELDS = {
+    "audit_create": ("origin", "classification", "inspected_target", "decision"),
+    "audit_resolve": ("scope", "generated", "fix_target", "reviewer", "resolution_id", "assignment"),
+    "audit_verify": ("scope", "verified_target", "resolution_id", "integration", "reviewer", "self_check"),
+    "audit_next": ("candidate", "owner", "assignment"),
+    "audit_summary": ("candidate",),
+    "audit_export": ("candidate",),
+    "audit_triage_set": ("reason", "owner", "assignment"),
+    "audit_dependency_add": ("kind", "reason"),
+    "audit_show": ("candidate",),
+    "audit_doctor": ("restore", "reassess"),
+}
+
+
 def tools() -> list[dict[str, Any]]:
     str_schema = {"type": "string"}
     id_schema = {"type": "string", "pattern": r"^\d+$"}
@@ -230,76 +223,246 @@ def tools() -> list[dict[str, Any]]:
         {
             "name": "audit_init",
             "description": "Initialize the audit workflow in a project.",
-            "inputSchema": {"type": "object", "properties": root_prop, "additionalProperties": False},
+            "inputSchema": {"type": "object", "properties": {**root_prop}, "additionalProperties": False},
         },
         {
             "name": "audit_doctor",
             "description": "Check audit workflow health. With fix=true, apply supported fixes and return a fresh re-check result.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "fix": {"type": "boolean"}}, "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {**root_prop, "fix": {"type": "boolean"}},
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_summary",
             "description": "Return audit status summary.",
-            "inputSchema": {"type": "object", "properties": root_prop, "additionalProperties": False},
+            "inputSchema": {"type": "object", "properties": {**root_prop}, "additionalProperties": False},
         },
         {
             "name": "audit_next",
             "description": "Return the next ticket for resolution or verification.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "for_role": {"type": "string", "enum": ["resolution", "verification"]}, "category": category_schema, "severity": severity_schema}, "required": ["for_role"], "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "for_role": {"type": "string", "enum": ["resolution", "verification"]},
+                    "category": category_schema,
+                    "severity": severity_schema,
+                },
+                "required": ["for_role"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_show",
             "description": "Show the ticket and verification record for one or more IDs.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "ids": {"type": "array", "items": id_schema}}, "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {**root_prop, "id": id_schema, "ids": {"type": "array", "items": id_schema}},
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_create",
             "description": "Initialize the audit workflow when needed, then create a DRAFT/OPEN audit ticket from concrete evidence.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "category": category_schema, "title": str_schema, "severity": severity_schema, "module": str_schema, "lines": str_schema, "source": str_schema, "depends_on": {"type": "array", "items": id_schema}, "blocks": {"type": "array", "items": id_schema}, "description": str_schema, "expected": str_schema, "actual": str_schema, "evidence": {"type": "array", "items": str_schema}, "recommendation": str_schema, "acceptance_criteria": {"type": "array", "items": str_schema}, "suggested_verification": str_schema, "open": {"type": "boolean"}}, "required": ["category", "title", "severity"], "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "category": category_schema,
+                    "title": str_schema,
+                    "severity": severity_schema,
+                    "module": str_schema,
+                    "lines": str_schema,
+                    "source": str_schema,
+                    "depends_on": {"type": "array", "items": id_schema},
+                    "blocks": {"type": "array", "items": id_schema},
+                    "description": str_schema,
+                    "expected": str_schema,
+                    "actual": str_schema,
+                    "evidence": {"type": "array", "items": str_schema},
+                    "recommendation": str_schema,
+                    "acceptance_criteria": {"type": "array", "items": str_schema},
+                    "suggested_verification": str_schema,
+                    "open": {"type": "boolean"},
+                },
+                "required": ["category", "title", "severity"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_open",
             "description": "Promote evidence-ready DRAFT ticket(s) to OPEN as audit-discovery.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "ids": {"type": "array", "items": id_schema}, "verdict": str_schema}, "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "id": id_schema,
+                    "ids": {"type": "array", "items": id_schema},
+                    "verdict": str_schema,
+                },
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_resolve",
             "description": "Move ticket(s) to READY_FOR_VERIFICATION with resolution evidence.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "ids": {"type": "array", "items": id_schema}, "fix_commit": str_schema, "evidence": {"type": "array", "items": str_schema}, "test": str_schema, "changed": {"type": "array", "items": str_schema}, "verdict": str_schema}, "required": ["fix_commit", "evidence", "test"], "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "id": id_schema,
+                    "ids": {"type": "array", "items": id_schema},
+                    "fix_commit": str_schema,
+                    "evidence": {"type": "array", "items": str_schema},
+                    "test": str_schema,
+                    "changed": {"type": "array", "items": str_schema},
+                    "verdict": str_schema,
+                },
+                "required": ["evidence", "test", "reviewer"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_verify",
-            "description": "Write independent verification verdict for ticket(s).",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "ids": {"type": "array", "items": id_schema}, "status": verification_status_schema, "verified_commit": str_schema, "criteria": {"type": "array", "items": str_schema}, "evidence": {"type": "array", "items": str_schema}, "test": str_schema, "verdict": str_schema, "reason": str_schema}, "required": ["status"], "additionalProperties": False},
+            "description": "Record a verdict for one ticket and its observed resolution cycle.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "id": id_schema,
+                    "ids": {"type": "array", "items": id_schema},
+                    "status": verification_status_schema,
+                    "verified_commit": str_schema,
+                    "criteria": {"type": "array", "items": str_schema},
+                    "evidence": {"type": "array", "items": str_schema},
+                    "test": str_schema,
+                    "verdict": str_schema,
+                    "reason": str_schema,
+                },
+                "required": ["status"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_triage_set",
             "description": "Set executable triage metadata for one ticket.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "impact": {"type": "integer", "minimum": 1, "maximum": 5}, "effort": {"type": "integer", "minimum": 1, "maximum": 5}, "p_level": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]}, "decision": {"type": "string", "enum": ["FIX", "DEFER", "WONTFIX", "DUPLICATE"]}, "phase": str_schema, "fix_group": str_schema}, "required": ["id"], "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "id": id_schema,
+                    "impact": {"type": "integer", "minimum": 1, "maximum": 5},
+                    "effort": {"type": "integer", "minimum": 1, "maximum": 5},
+                    "p_level": {"type": "string", "enum": ["P0", "P1", "P2", "P3"]},
+                    "decision": {"type": "string", "enum": ["FIX", "DEFER", "WONTFIX", "DUPLICATE"]},
+                    "phase": str_schema,
+                    "fix_group": str_schema,
+                },
+                "required": ["id"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_dependency_add",
             "description": "Add canonical dependency edges and update both sides under the audit mutation lock.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "depends_on": {"type": "array", "items": id_schema}, "blocks": {"type": "array", "items": id_schema}}, "required": ["id"], "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "id": id_schema,
+                    "depends_on": {"type": "array", "items": id_schema},
+                    "blocks": {"type": "array", "items": id_schema},
+                },
+                "required": ["id"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_dependency_remove",
             "description": "Remove canonical dependency edges and update both sides under the audit mutation lock.",
-            "inputSchema": {"type": "object", "properties": {**root_prop, "id": id_schema, "depends_on": {"type": "array", "items": id_schema}, "blocks": {"type": "array", "items": id_schema}}, "required": ["id"], "additionalProperties": False},
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    **root_prop,
+                    "id": id_schema,
+                    "depends_on": {"type": "array", "items": id_schema},
+                    "blocks": {"type": "array", "items": id_schema},
+                },
+                "required": ["id"],
+                "additionalProperties": False,
+            },
         },
         {
             "name": "audit_export",
             "description": "Export canonical ticket records as JSON.",
-            "inputSchema": {"type": "object", "properties": root_prop, "additionalProperties": False},
+            "inputSchema": {"type": "object", "properties": {**root_prop}, "additionalProperties": False},
         },
     ]
+    for name, description, required, fields in [
+        ("target", "Identify current project inputs", [], {"scope": str_schema, "generated": str_schema}),
+        (
+            "amend",
+            "Complete a discovery draft using a JSON field patch",
+            ["id", "ticket_hash", "patch"],
+            {"id": id_schema, "ticket_hash": str_schema, "patch": str_schema, "open": {"type": "boolean"}},
+        ),
+        (
+            "resume",
+            "Resume the interrupted stage",
+            ["id", "expected_hash", "reason", "actor"],
+            {
+                "id": id_schema,
+                "expected_hash": str_schema,
+                "replan": {"type": "boolean"},
+                "reason": str_schema,
+                "actor": {"enum": ["audit-resolution", "audit-verification"]},
+            },
+        ),
+        (
+            "intake",
+            "Preview or apply findings encoded as a JSON array",
+            ["findings"],
+            {"findings": str_schema, "apply": {"type": "boolean"}},
+        ),
+        (
+            "dedupe",
+            "Preview similarity or retire one mapped duplicate",
+            [],
+            {
+                "source": id_schema,
+                "target": id_schema,
+                "mapping": str_schema,
+                "reason": str_schema,
+                "apply": {"type": "boolean"},
+            },
+        ),
+    ]:
+        definitions.append(
+            {
+                "name": "audit_" + name,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {**root_prop, **fields},
+                    "required": required,
+                    "additionalProperties": False,
+                },
+            }
+        )
+    schemas = {d["name"]: d["inputSchema"] for d in definitions}
+    for name, keys in EXTRA_FIELDS.items():
+        schemas[name]["properties"].update({key: str_schema for key in keys})
+    schemas["audit_triage_set"]["properties"]["p_level"]["enum"].append("auto")
+    schemas["audit_triage_set"]["properties"]["decision"]["enum"].append("PENDING")
+    schemas["audit_next"]["properties"]["reassess"] = {"type": "boolean"}
     for tool in definitions:
         schema = tool["inputSchema"]
         if "ids" in schema["properties"]:
             schema["oneOf"] = [{"required": ["id"]}, {"required": ["ids"]}]
             schema["properties"]["ids"]["minItems"] = 1
-        if requires_explicit_root():
-            schema.setdefault("required", []).append("root")
+        schema.setdefault("required", []).append("root")
     return definitions
 
 
@@ -361,22 +524,44 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         default_root(args)
     except ValueError as exc:
         return tool_result({"ok": False, "error": str(exc)}, is_error=True)
+    extra = []
+    for field in EXTRA_FIELDS.get(name, ()):
+        optional_arg(extra, "--" + field.replace("_", "-"), args.get(field))
+    operation = name.removeprefix("audit_")
+    if operation in {"target", "amend", "resume", "intake", "dedupe"}:
+        cmd = [operation]
+        if "id" in args:
+            cmd.append(args["id"])
+        if operation in {"amend", "dedupe"}:
+            cmd.extend(["--as", "audit-discovery" if operation == "amend" else "audit-verification"])
+        for key, value in args.items():
+            if key in {"root", "id"}:
+                continue
+            flag = "--" + ("as" if key == "actor" else key.replace("_", "-"))
+            if isinstance(value, bool):
+                if value:
+                    cmd.append(flag)
+            else:
+                optional_arg(cmd, flag, value)
+        return audit_tool_result(run_audit(args, *cmd, json_mode=False))
     if name == "audit_init":
         return audit_tool_result(run_audit(args, "init"))
     if name == "audit_doctor":
         return audit_tool_result(run_doctor(args, fix=bool(args.get("fix"))))
     if name == "audit_summary":
-        return audit_tool_result(run_audit(args, "summary"))
+        return audit_tool_result(run_audit(args, "summary", *extra))
     if name == "audit_next":
         cmd = ["next", "--for", str(args.get("for_role") or "resolution")]
+        if args.get("reassess"):
+            cmd.append("--reassess")
         optional_arg(cmd, "--category", args.get("category"))
         optional_arg(cmd, "--severity", args.get("severity"))
-        return audit_tool_result(run_audit(args, *cmd))
+        return audit_tool_result(run_audit(args, *cmd, *extra))
     if name == "audit_show":
         ids = _ids(args)
         if not ids:
             return tool_result({"ok": False, "error": "id or ids is required"}, is_error=True)
-        return audit_tool_result(run_audit(args, "show", *ids, json_mode=False))
+        return audit_tool_result(run_audit(args, "show", *ids, *extra))
     if name == "audit_create":
         init_result = run_audit(args, "init")
         if not init_result.get("ok"):
@@ -398,7 +583,7 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         optional_arg(cmd, "--suggested-verification", args.get("suggested_verification"))
         if args.get("open"):
             cmd.append("--open")
-        create_result = run_audit(args, *cmd)
+        create_result = run_audit(args, *cmd, *extra)
         return audit_tool_result({
             "ok": bool(init_result.get("ok")) and bool(create_result.get("ok")),
             "root": create_result.get("root") or init_result.get("root"),
@@ -411,18 +596,18 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             return tool_result({"ok": False, "error": "id or ids is required"}, is_error=True)
         cmd = ["open", *ids, "--as", "audit-discovery"]
         optional_arg(cmd, "--verdict", args.get("verdict"))
-        return audit_tool_result(run_audit(args, *cmd))
+        return audit_tool_result(run_audit(args, *cmd, *extra))
     if name == "audit_resolve":
         ids = _ids(args)
         if not ids:
             return tool_result({"ok": False, "error": "id or ids is required"}, is_error=True)
         cmd = ["resolve", *ids, "--as", "audit-resolution"]
-        optional_arg(cmd, "--fix-commit", args["fix_commit"])
+        optional_arg(cmd, "--fix-commit", args.get("fix_commit"))
         optional_arg(cmd, "--test", args["test"])
         repeated_arg(cmd, "--evidence", args.get("evidence"))
         repeated_arg(cmd, "--changed", args.get("changed"))
         optional_arg(cmd, "--verdict", args.get("verdict"))
-        return audit_tool_result(run_audit(args, *cmd))
+        return audit_tool_result(run_audit(args, *cmd, *extra))
     if name == "audit_verify":
         ids = _ids(args)
         if not ids:
@@ -435,7 +620,7 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         optional_arg(cmd, "--test", args.get("test"))
         optional_arg(cmd, "--verdict", args.get("verdict"))
         optional_arg(cmd, "--reason", args.get("reason"))
-        return audit_tool_result(run_audit(args, *cmd))
+        return audit_tool_result(run_audit(args, *cmd, *extra))
     if name == "audit_triage_set":
         cmd = ["triage", "set", str(args["id"])]
         optional_arg(cmd, "--impact", args.get("impact"))
@@ -444,15 +629,15 @@ def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         optional_arg(cmd, "--decision", args.get("decision"))
         optional_arg(cmd, "--phase", args.get("phase"))
         optional_arg(cmd, "--fix-group", args.get("fix_group"))
-        return audit_tool_result(run_audit(args, *cmd, json_mode=False))
+        return audit_tool_result(run_audit(args, *cmd, *extra, json_mode=False))
     if name in {"audit_dependency_add", "audit_dependency_remove"}:
         action = "add" if name.endswith("_add") else "remove"
         cmd = ["deps", action, str(args["id"])]
         repeated_arg(cmd, "--depends-on", args.get("depends_on"))
         repeated_arg(cmd, "--blocks", args.get("blocks"))
-        return audit_tool_result(run_audit(args, *cmd, json_mode=False))
+        return audit_tool_result(run_audit(args, *cmd, *extra, json_mode=False))
     if name == "audit_export":
-        return audit_tool_result(run_audit(args, "export"))
+        return audit_tool_result(run_audit(args, "export", *extra))
     return tool_result({"ok": False, "error": f"unknown tool: {name}"}, is_error=True)
 
 

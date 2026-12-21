@@ -1,6 +1,6 @@
 ---
 name: audit-discovery
-description: "Use when findings should be recorded as structured audit tickets. Cold-start friendly: initialize the audit workflow, inspect evidence, then create DRAFT/OPEN tickets. Do not resolve or verify tickets."
+description: "Map a subsystem or repository for a systematic audit, including combined deep review and audit. Select report-only investigation or durable intake before accessing the runtime."
 tags: [audit, discovery, ticket, evidence, workflow]
 ---
 
@@ -8,15 +8,26 @@ tags: [audit, discovery, ticket, evidence, workflow]
 
 Read and apply [the delivery contract](../../references/delivery-contract.md) within this skill's scope and authorization.
 
-Read the [runtime invocation contract](../../docs/audit/CONTRACT.md#1-canonical-runtime-invocation) first. Use the bundled Python CLI after resolving `AUDIT_PLUGIN_ROOT` and `AUDIT_PROJECT_DIR` as described there. A separately configured `audit_*` MCP server is an optional equivalent with an explicit absolute `root`.
+Only for durable records, read the [runtime invocation contract](../../docs/audit/CONTRACT.md#1-canonical-runtime-invocation) first. Use the bundled Python CLI after resolving `AUDIT_PLUGIN_ROOT` and `AUDIT_PROJECT_DIR` as described there. A separately configured `audit_*` MCP server is an optional equivalent with an explicit absolute `root`.
 
-Purpose: convert concrete findings into audit tickets. The CLI/MCP runtime is the source of truth; Markdown files are the human-readable record.
+Choose breadth independently from persistence. A report-only sweep works without a writable project,
+Python or an audit store. Map user outcomes, changed interfaces, actual consumers and failure and recovery paths.
+Apply [deep review](../deep-review/SKILL.md) to each relevant path, including absent behavior. A supplied
+symptom does not rank unrelated findings. Retain the inspected revision, configuration, scope and explicit gaps.
+For earlier reports re-evaluate every finding against the new candidate and look for new regressions.
+
+Send all observations to [triage](../audit-triage/SKILL.md) once. For a report, return the synthesis without
+writing project state. For durable work use one authoritative root. Workers in other checkouts return observations
+with stable origin IDs, never merge local ticket trees. Preview intake, reconcile references and apply once.
+Keep risks, improvements and proven defects distinct. An evidence-ready OPEN ticket starts PENDING.
+Use amend with the current ticket hash for incomplete drafts. Preserve rejected material claims with a reason.
 
 ## Modes
 
 | Mode | Write audit files? | Behavior |
 |---|---:|---|
 | Investigate | No | Read code/logs and explain what is known. |
+| Report-only sweep | No | Map outcomes, investigate and synthesize coverage. |
 | Ticketize | Yes | Create tickets only for evidence-backed findings. |
 | Audit sweep | Yes | Systematically inspect, then ticketize concrete findings. |
 
@@ -27,7 +38,7 @@ Ticketize and Audit sweep apply when the user requests audit records.
 
 ## First move for Ticketize or Audit sweep
 
-Use the Python CLI by default (or equivalent tools if MCP was configured manually):
+Only for requested records, use the Python CLI by default (or equivalent tools if MCP was configured manually):
 
 ```bash
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" init

@@ -194,6 +194,15 @@ Read-only investigation can now start without creating audit state:
 
 `deep-review` checks the reported path, affected consumers, and independent failure possibilities within the requested scope. It preserves product intent, distinguishes unfamiliar mechanisms from unnecessary ones, and can route to click-path, test-quality, and operator-surface analysis when relevant. `feature-scattering` uses its bundled scanner but does not create tickets by default.
 
+For a systematic review start with audit-discovery, investigate with deep-review and consolidate
+with audit-triage. Report-only work requires no project writes. See the [audit protocol](docs/audit/PROTOCOL.md).
+
+**2.0 upgrade.** Back up the audit tree and upgrade all writers together. New findings start
+PENDING. Verification requires the active resolution ID and fresh evidence per ticket.
+Bulk PASS and unqualified duplicate retirement are rejected. Missing records stay
+out of execution. Historical PASS without a bound candidate needs reassessment.
+MCP callers must set root explicitly. Review scope and receipt format are independent.
+
 Ticket-lifecycle first run remains:
 
 ```text

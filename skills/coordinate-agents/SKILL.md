@@ -174,3 +174,12 @@ Report the delivered result and target revision/artifact, criteria and observed
 proof, independent-review disposition (including final reviewed revision), and
 anything blocked, incomplete, or unverified. Do not claim independently verified
 completion when the required reviewer or evidence was unavailable.
+
+## Audit delivery
+
+Freeze the authorized set for this run. Assign disjoint ownership, capture material changes and reconcile
+selection again before publishing. A role completing its step does not complete the originating request.
+After integration verify actual cross-component journeys on the delivered branch, diff or repacked archive.
+Reconcile every original requirement, accepted improvement and retained finding, including new regressions
+and unresolved evidence. Keep self-checks distinct. For recurring work include the inspected source range,
+conditions and prior report identity. Carry forward unresolved obligations and challenge old conclusions.

@@ -1,6 +1,6 @@
 ---
 name: audit-verification
-description: "Use when resolved audit tickets need independent verification. Default to the next READY_FOR_VERIFICATION ticket. Verification may write PASS/PARTIAL/FAIL with criterion evidence; it should not edit implementation code."
+description: "Verify each original obligation on the current resolution. Distinguish independent PASS, disclosed self-check and blocked observation."
 tags: [audit, verification, validate, verdict, evidence]
 ---
 
@@ -15,8 +15,9 @@ Purpose: independently verify resolved tickets against the original acceptance c
 If this agent/session implemented the fix, hand verification to a fresh native
 subagent or another session with this skill, the project root, ticket IDs, fix
 revision, and original criteria. Do not treat switching the role name as
-independent verification. Without an independent reviewer, leave the ticket
-awaiting verification and report the handoff; do not write PASS.
+independent verification. If no independent reviewer is available and policy permits self-check, disclose the reason via
+`--self-check`, supply complete results and the actual identity. This closes self-checked work separately
+without an independent PASS. If independence is required leave it awaiting review.
 
 
 Use the shared [resolution proof guide](../../docs/audit/references/resolution-proof.md) to separate proposed checks, observed results, and verdicts, including whether corrected source is active in the relevant running instance. Keep the existing acceptance gates and user-authorized validation scope; do not generate tests or restart services implicitly.
@@ -35,10 +36,10 @@ If the workspace is absent or no ticket is returned, report that state without i
 ```bash
 python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" show 001
 # inspect code and evidence independently
-python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" verify 001   --status PASS   --verified-commit def456   --criterion "AC1: pass - null-user payload returns typed validation error"   --evidence "Manual reproducer no longer fails"   --test "manual reproducer: pass"   --verdict "All acceptance criteria satisfied"   --as audit-verification   --json
+python3 "${AUDIT_PLUGIN_ROOT}/scripts/audit.py" --root "${AUDIT_PROJECT_DIR}" verify 001   --status PASS   --resolution-id "$CYCLE" --reviewer "$REVIEWER_ID" --verified-commit HEAD   --criterion "AC1: pass - null-user payload returns typed validation error"   --evidence "Manual reproducer no longer fails"   --test "manual reproducer: pass"   --verdict "All acceptance criteria satisfied"   --as audit-verification   --json
 ```
 
-Repeat `--criterion` once per single-line result using the original unique AC IDs. Evidence, the executed check/result, and the verdict must be meaningful in the active record; placeholder text or quoted examples do not satisfy PASS. Use `PARTIAL` or `FAIL` when evidence is incomplete or a criterion is not satisfied. Do not replace an existing verification file with the reference template.
+Repeat `--criterion` once per single-line result using the original unique AC IDs. Evidence, the executed check/result, and the verdict must be meaningful in the active record; placeholder text or quoted examples do not satisfy PASS. Use BLOCKED for missing observations. PARTIAL and FAIL require observed defects. Do not replace an existing verification file with the reference template.
 
 ## Allowed actions
 
@@ -50,8 +51,18 @@ Repeat `--criterion` once per single-line result using the original unique AC ID
 
 - do not edit implementation code;
 - do not perform resolution work;
-- do not mark `PASS` without criterion evidence and a verified commit;
+- do not mark `PASS` without criterion evidence and a verified candidate;
 - do not invent missing acceptance criteria.
+
+## Evidence and handoff
+
+Use [deep review](../deep-review/SKILL.md) against the original obligation on the assigned candidate.
+Read the cycle and target before checking. Compare content before and after, including uncommitted inputs.
+For an archive use --verified-target. Supply an integration observation for a descendant. Return one fresh
+evidence set per ticket even for shared fixes. On a stale result re-read and recheck. Identify failed
+criteria with their actual outcomes. A partial fix needs both proven and outstanding behavior.
+Resume a blocked observation with the latest record hash and reason. Never authorize an edit solely
+because a check was unavailable. Distinguish self-checked work from independent verdicts in every report.
 
 ## Stop condition
 

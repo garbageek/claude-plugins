@@ -127,3 +127,6 @@ python3 "/path/to/audit-workflow/scripts/audit.py" --root "/path/to/project" nex
 
 Expected next ticket: `{ticket-id}` because `{rationale}`.
 ````
+
+For durable work include selection reasons, the authorized set and owner, conflicting observations,
+unresolved dependencies and group obligations. In report-only mode return the synthesis without writes.

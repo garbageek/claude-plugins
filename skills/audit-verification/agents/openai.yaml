@@ -1,5 +1,5 @@
 interface:
   display_name: "Audit Verification"
-  short_description: "Independently verify fixes against original criteria"
+  short_description: "Check obligations against the actual candidate"
   icon_small: "./assets/icon.png"
   icon_large: "./assets/icon.png"
